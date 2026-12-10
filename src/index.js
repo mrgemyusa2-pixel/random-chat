@@ -1,54 +1,31 @@
 import { DurableObject } from "cloudflare:workers";
 
-const BAD_WORDS = ["سبام_تجريبي"];
-const COOLDOWN_MS = 90 * 1000; // منع تكرار نفس الشخص لمدة 90 ثانية
-const BAN_DURATION_MS = 30 * 60 * 1000; // مدة الحظر 30 دقيقة
+const BAD_WORDS = ["سبام_تجريبي"]; // أضف أي كلمات ممنوعة تريد حظرها هنا
 
 export class ChatMatchmaker extends DurableObject {
-  constructor(ctx, env) {
-    super(ctx, env);
-    this.ipReports = new Map(); // clientHash -> Set of reporterHashes
-    this.ipBans = new Map();    // clientHash -> banExpiresAt
-  }
-
   async fetch(request) {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
 
     const country = request.cf?.country || request.headers.get("X-User-Country") || "Unknown";
-    const clientHash = request.headers.get("X-Client-Hash") || crypto.randomUUID();
+    const verified = request.headers.get("X-Turnstile-Verified") === "1";
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
     this.ctx.acceptWebSocket(server);
-
-    // التحقق إذا كان المستخدم محظوراً حالياً
-    const banUntil = this.ipBans.get(clientHash) || 0;
-    if (banUntil > Date.now()) {
-      try {
-        server.send(JSON.stringify({ type: "banned" }));
-        server.close(1008, "Temporarily banned");
-      } catch {}
-      return new Response(null, { status: 101, webSocket: client });
-    } else if (banUntil > 0) {
-      this.ipBans.delete(clientHash);
-      this.ipReports.delete(clientHash);
-    }
-
     const id = crypto.randomUUID();
     server.serializeAttachment({
       id,
-      clientHash,
       country,
+      verified,
       partnerId: null,
       waiting: false,
       interests: [],
-      recent: [],        // [{ hash, until }]
-      blockedHashes: [], // من تم الإبلاغ عنهم في هذه الجلسة
       msgWindowStart: 0,
       msgCount: 0,
+      reports: 0,
     });
 
     this.broadcastOnlineCount();
@@ -63,25 +40,11 @@ export class ChatMatchmaker extends DurableObject {
     }
   }
 
-  canPair(attA, attB, now) {
-    if (!attA || !attB) return false;
-    if (attA.clientHash === attB.clientHash) return false; // منع مطابقة نفس الشخص مع نفسه
-    if ((attA.blockedHashes || []).includes(attB.clientHash)) return false;
-    if ((attB.blockedHashes || []).includes(attA.clientHash)) return false;
-
-    const recentA = (attA.recent || []).some((r) => r.hash === attB.clientHash && r.until > now);
-    const recentB = (attB.recent || []).some((r) => r.hash === attA.clientHash && r.until > now);
-    return !recentA && !recentB;
-  }
-
   findMatch(ws, interests = [], allowRandom = true) {
     const me = ws.deserializeAttachment();
     if (!me) return;
 
     this.unpair(ws, true);
-
-    const now = Date.now();
-    me.recent = (me.recent || []).filter((r) => r.until > now).slice(-10);
 
     const cleanInterests = Array.isArray(interests)
       ? interests.map((i) => String(i).trim().toLowerCase()).filter(Boolean).slice(0, 8)
@@ -97,7 +60,7 @@ export class ChatMatchmaker extends DurableObject {
       for (const s of sockets) {
         if (s === ws) continue;
         const att = s.deserializeAttachment();
-        if (att && att.waiting && this.canPair(me, att, now) && Array.isArray(att.interests) && att.interests.length > 0) {
+        if (att && att.waiting && Array.isArray(att.interests) && att.interests.length > 0) {
           const common = cleanInterests.filter((tag) => att.interests.includes(tag));
           if (common.length > 0) {
             partnerWs = s;
@@ -112,7 +75,7 @@ export class ChatMatchmaker extends DurableObject {
       for (const s of sockets) {
         if (s === ws) continue;
         const att = s.deserializeAttachment();
-        if (att && att.waiting && this.canPair(me, att, now)) {
+        if (att && att.waiting) {
           partnerWs = s;
           break;
         }
@@ -125,11 +88,6 @@ export class ChatMatchmaker extends DurableObject {
       me.partnerId = partner.id;
       partner.waiting = false;
       partner.partnerId = me.id;
-
-      // تسجيل الطرفين في قائمة التهدئة لمنع تكرار المقابلة
-      me.recent.push({ hash: partner.clientHash, until: now + COOLDOWN_MS });
-      partner.recent = (partner.recent || []).filter((r) => r.until > now).slice(-10);
-      partner.recent.push({ hash: me.clientHash, until: now + COOLDOWN_MS });
 
       ws.serializeAttachment(me);
       partnerWs.serializeAttachment(partner);
@@ -204,26 +162,12 @@ export class ChatMatchmaker extends DurableObject {
     if (data.type === "report") {
       const partner = partnerWs.deserializeAttachment();
       if (partner) {
-        // منع المبلغ من مقابلة هذا الشخص نهائيا في الجلسة
-        me.blockedHashes = (me.blockedHashes || []).slice(-20);
-        if (!me.blockedHashes.includes(partner.clientHash)) {
-          me.blockedHashes.push(partner.clientHash);
-          ws.serializeAttachment(me);
-        }
-
-        // تسجيل البلاغ على بصمة الشخص من مُبلغين مختلفين فقط
-        let reporters = this.ipReports.get(partner.clientHash);
-        if (!reporters) {
-          reporters = new Set();
-          this.ipReports.set(partner.clientHash, reporters);
-        }
-        reporters.add(me.clientHash);
-
-        if (reporters.size >= 3) {
-          this.ipBans.set(partner.clientHash, Date.now() + BAN_DURATION_MS);
+        partner.reports = (partner.reports || 0) + 1;
+        partnerWs.serializeAttachment(partner);
+        if (partner.reports >= 3) {
           try {
             partnerWs.send(JSON.stringify({ type: "banned" }));
-            partnerWs.close(1008, "Banned");
+            partnerWs.close(1008, "Reported");
           } catch {}
         }
       }
@@ -280,14 +224,8 @@ export class ChatMatchmaker extends DurableObject {
   }
 }
 
-async function hashIP(ip) {
-  const data = new TextEncoder().encode(ip || "unknown");
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(digest)).slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 async function verifyTurnstile(token, secret, ip) {
-  if (!secret) return true;
+  if (!secret) return true; // يعمل تلقائيا حتى تضع مفتاح Turnstile
   if (!token) return false;
   try {
     const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
@@ -314,13 +252,12 @@ export default {
         return new Response("Bot verification failed", { status: 403 });
       }
 
-      const clientHash = await hashIP(ip);
       const id = env.MATCHMAKER.idFromName("global-lobby");
       const stub = env.MATCHMAKER.get(id);
 
       const headers = new Headers(request.headers);
       headers.set("X-User-Country", request.cf?.country || "Unknown");
-      headers.set("X-Client-Hash", clientHash);
+      headers.set("X-Turnstile-Verified", "1");
 
       return stub.fetch(new Request(request, { headers }));
     }
