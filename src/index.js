@@ -6,7 +6,6 @@ const ARAB_COUNTRIES = new Set([
 ]);
 
 const COOLDOWN_MS = 90_000;
-const BOT_WAIT_MS = 10_000;
 const BAN_DURATIONS = [
   15 * 60 * 1000,       // Level 1: 15 min
   2 * 60 * 60 * 1000,   // Level 2: 2 hours
@@ -17,26 +16,6 @@ const BAN_DURATIONS = [
 const BAD_WORDS = [
   "كسم", "شرموط", "متناك", "خول", "عرص", "منيوك", "قحبة",
   "fuck", "bitch", "whore", "slut", "nigger", "faggot"
-];
-
-const FALLBACK_AR = [
-  "اهلا عامل ايه",
-  "منين؟",
-  "تمام الحمد لله وانت",
-  "بتعمل ايه دلوقتي",
-  "حلو اوي",
-  "زهقان شوية قولت افتح ادردش",
-  "ساعات بحس كده برضو"
-];
-
-const FALLBACK_EN = [
-  "hey hows it going",
-  "where u from",
-  "im good u?",
-  "just bored scrolling haha",
-  "nice",
-  "what u up to",
-  "same tbh"
 ];
 
 async function hashIP(ip) {
@@ -71,10 +50,6 @@ function hasBlockedLink(text) {
 function hasBadWord(text) {
   const low = text.toLowerCase();
   return BAD_WORDS.some((w) => low.includes(w));
-}
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 export default {
@@ -150,11 +125,7 @@ export class ChatRoom extends DurableObject {
       partnerId: null,
       recent: [],
       blockedHashes: [],
-      msgTimes: [],
-      botAt: 0,
-      botTurns: 0,
-      maxBotTurns: 6,
-      botHistory: []
+      msgTimes: []
     });
 
     this.broadcastOnline();
@@ -256,19 +227,6 @@ export class ChatRoom extends DurableObject {
     att.partnerId = null;
   }
 
-  async scheduleBotAlarm() {
-    let earliest = 0;
-    for (const sock of this.ctx.getWebSockets()) {
-      const a = sock.deserializeAttachment();
-      if (a && a.status === "searching" && a.botAt > 0) {
-        if (!earliest || a.botAt < earliest) earliest = a.botAt;
-      }
-    }
-    if (earliest > 0) {
-      await this.ctx.storage.setAlarm(earliest);
-    }
-  }
-
   tryMatch(ws, att) {
     const now = Date.now();
     att.recent = (att.recent || []).filter((r) => now - r.ts < COOLDOWN_MS);
@@ -289,12 +247,10 @@ export class ChatRoom extends DurableObject {
 
       att.status = "chatting";
       att.partnerId = cAtt.id;
-      att.botAt = 0;
       att.recent.push({ hash: cAtt.ipHash, ts: now });
 
       cAtt.status = "chatting";
       cAtt.partnerId = att.id;
-      cAtt.botAt = 0;
       cAtt.recent.push({ hash: att.ipHash, ts: now });
 
       ws.serializeAttachment(att);
@@ -309,113 +265,31 @@ export class ChatRoom extends DurableObject {
 
     att.status = "searching";
     att.partnerId = null;
-    att.botAt = now + BOT_WAIT_MS;
     ws.serializeAttachment(att);
     return false;
   }
 
-  async alarm() {
-    const now = Date.now();
-    let nextAlarm = 0;
-
-    for (const sock of this.ctx.getWebSockets()) {
-      const att = sock.deserializeAttachment();
-      if (!att || att.status !== "searching") continue;
-
-      if (this.tryMatch(sock, att)) continue;
-
-      if (att.botAt > 0 && now >= att.botAt) {
-        att.status = "bot_chat";
-        att.partnerId = null;
-        att.botAt = 0;
-        att.botTurns = 0;
-        att.maxBotTurns = 5 + Math.floor(Math.random() * 4);
-        att.botHistory = [];
-        sock.serializeAttachment(att);
-
-        try {
-          sock.send(JSON.stringify({ type: "matched", initiator: false }));
-          const greet = att.region === "arab"
-            ? (Math.random() < 0.5 ? "اهلا" : "ازيك عامل ايه")
-            : (Math.random() < 0.5 ? "hey" : "hi whats up");
-          att.botHistory.push({ role: "assistant", content: greet });
-          sock.serializeAttachment(att);
-
-          sock.send(JSON.stringify({ type: "typing", active: true }));
-          await sleep(1200);
-          sock.send(JSON.stringify({ type: "typing", active: false }));
-          sock.send(JSON.stringify({ type: "chat", text: greet }));
-        } catch {}
-      } else if (att.botAt > 0) {
-        if (!nextAlarm || att.botAt < nextAlarm) nextAlarm = att.botAt;
-      }
-    }
-
-    if (nextAlarm > 0) {
-      await this.ctx.storage.setAlarm(nextAlarm);
-    }
-  }
-
-  async generateBotReply(region, history) {
-    const systemPrompt = region === "arab"
-      ? "انت شخص عادي في شات تعارف عشوائي مجهول. اتكلم بالعامية المصرية او العربية البسيطة. ردودك قصيرة جداً (جملة واحدة قصيرة او كلمتين زي كلام الشات). ممنوع الايموجي الكتير وممنوع تقول انك ذكاء اصطناعي او بوت. خليك طبيعي وودود."
-      : "You are a casual real person in an anonymous random text chat. Reply in very short, natural, lowercase chat messages (1 short sentence max). Never say you are an AI or bot. Be friendly and relaxed.";
-
-    const messages = [
-      { role: "system", content: systemPrompt },
-      ...history
-    ];
-
-    try {
-      const res = await this.env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8-fast", {
-        messages,
-        max_tokens: 65,
-        temperature: 0.85
-      });
-      const text = (res?.response || "").trim();
-      if (text) return text.slice(0, 220);
-    } catch {}
-
-    const pool = region === "arab" ? FALLBACK_AR : FALLBACK_EN;
-    return pool[Math.floor(Math.random() * pool.length)];
-  }
-
-  async webSocketMessage(ws, raw) {
+  webSocketMessage(ws, raw) {
     const att = ws.deserializeAttachment();
     if (!att) return;
 
     let data;
     try { data = JSON.parse(raw); } catch { return; }
 
-    if (data.type === "find") {
+    if (data.type === "find" || data.type === "search" || data.type === "skip") {
       this.disconnectPartner(ws, att);
-      const matched = this.tryMatch(ws, att);
-      if (!matched) await this.scheduleBotAlarm();
-      return;
-    }
-
-    if (data.type === "skip") {
-      this.disconnectPartner(ws, att);
-      const matched = this.tryMatch(ws, att);
-      if (!matched) await this.scheduleBotAlarm();
+      this.tryMatch(ws, att);
       return;
     }
 
     if (data.type === "leave") {
       this.disconnectPartner(ws, att);
       att.status = "idle";
-      att.botAt = 0;
       ws.serializeAttachment(att);
       return;
     }
 
     if (data.type === "report") {
-      if (att.status === "bot_chat") {
-        att.status = "idle";
-        ws.serializeAttachment(att);
-        try { ws.send(JSON.stringify({ type: "partner_left" })); } catch {}
-        return;
-      }
       const partner = this.findSocketById(att.partnerId);
       if (partner) {
         const pAtt = partner.deserializeAttachment();
@@ -449,6 +323,7 @@ export class ChatRoom extends DurableObject {
     }
 
     if (data.type === "chat") {
+      if (att.status !== "chatting") return;
       const text = String(data.text || "").trim().slice(0, 500);
       if (!text) return;
 
@@ -466,45 +341,10 @@ export class ChatRoom extends DurableObject {
         return;
       }
 
-      if (att.status === "chatting") {
-        ws.serializeAttachment(att);
-        const partner = this.findSocketById(att.partnerId);
-        if (partner) {
-          try { partner.send(JSON.stringify({ type: "chat", text })); } catch {}
-        }
-        return;
-      }
-
-      if (att.status === "bot_chat") {
-        att.botTurns = (att.botTurns || 0) + 1;
-
-        if (att.botTurns > att.maxBotTurns) {
-          att.status = "idle";
-          att.botHistory = [];
-          ws.serializeAttachment(att);
-          await sleep(1400);
-          try { ws.send(JSON.stringify({ type: "partner_left" })); } catch {}
-          return;
-        }
-
-        const history = [...(att.botHistory || []), { role: "user", content: text.slice(0, 120) }].slice(-6);
-        att.botHistory = history;
-        ws.serializeAttachment(att);
-
-        try { ws.send(JSON.stringify({ type: "typing", active: true })); } catch {}
-        const reply = await this.generateBotReply(att.region, history);
-        await sleep(1200 + Math.floor(Math.random() * 1000));
-
-        const latest = ws.deserializeAttachment();
-        if (!latest || latest.status !== "bot_chat") return;
-
-        latest.botHistory = [...(latest.botHistory || []), { role: "assistant", content: reply.slice(0, 120) }].slice(-6);
-        ws.serializeAttachment(latest);
-
-        try {
-          ws.send(JSON.stringify({ type: "typing", active: false }));
-          ws.send(JSON.stringify({ type: "chat", text: reply }));
-        } catch {}
+      ws.serializeAttachment(att);
+      const partner = this.findSocketById(att.partnerId);
+      if (partner) {
+        try { partner.send(JSON.stringify({ type: "chat", text })); } catch {}
       }
     }
   }
