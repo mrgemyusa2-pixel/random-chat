@@ -196,14 +196,14 @@ export class ChatMatchmaker extends DurableObject {
       partnerWs.serializeAttachment(partner);
 
       try {
-        ws.send(JSON.stringify({ type: "matched", country: partner.country, shared: [], role: "caller" }));
-        partnerWs.send(JSON.stringify({ type: "matched", country: me.country, shared: [], role: "callee" }));
+        ws.send(JSON.stringify({ type: "matched", country: partner.country, role: "caller" }));
+        partnerWs.send(JSON.stringify({ type: "matched", country: me.country, role: "callee" }));
       } catch {}
     } else {
       me.waiting = true;
       me.partnerId = null;
       ws.serializeAttachment(me);
-      try { ws.send(JSON.stringify({ type: "waiting", hasInterests: false })); } catch {}
+      try { ws.send(JSON.stringify({ type: "waiting" })); } catch {}
     }
   }
 
@@ -324,34 +324,10 @@ export class ChatMatchmaker extends DurableObject {
   }
 }
 
-async function verifyTurnstile(token, secret, ip) {
-  if (!secret) return true;
-  if (!token) return false;
-  try {
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ secret, response: token, remoteip: ip }),
-    });
-    const out = await res.json();
-    return !!out.success;
-  } catch {
-    return false;
-  }
-}
-
 export default {
   async fetch(request, env) {
     if (request.headers.get("Upgrade") === "websocket") {
-      const url = new URL(request.url);
-      const token = url.searchParams.get("cf_token") || "";
-      const ip = request.headers.get("CF-Connecting-IP") || "";
-
-      const ok = await verifyTurnstile(token, env.TURNSTILE_SECRET, ip);
-      if (!ok) {
-        return new Response("Bot verification failed", { status: 403 });
-      }
-
+      const ip = request.headers.get("CF-Connecting-IP") || "0.0.0.0";
       const country = request.cf?.country || "Unknown";
       const region = ARAB_COUNTRIES.has(country) ? "arab" : "intl";
       const ipHash = await hashIP(ip);
@@ -366,6 +342,6 @@ export default {
 
       return stub.fetch(new Request(request, { headers }));
     }
-    return new Response("Chat server is running.", { status: 200 });
+    return new Response("Random Chat App Server Running.", { status: 200 });
   },
 };
