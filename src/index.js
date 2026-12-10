@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
+const APP_KEY = "sodfa_app_2026_cf_shield";
+
 const ARAB_COUNTRIES = new Set([
   "EG", "SA", "AE", "KW", "QA", "BH", "OM", "JO", "LB", "SY", "IQ",
   "YE", "PS", "SD", "LY", "TN", "DZ", "MA", "MR", "SO", "DJ", "KM"
@@ -310,6 +312,11 @@ export class ChatMatchmaker extends DurableObject {
 export default {
   async fetch(request, env) {
     if (request.headers.get("Upgrade") === "websocket") {
+      const url = new URL(request.url);
+      if (url.searchParams.get("ak") !== APP_KEY) {
+        return new Response("Unauthorized App", { status: 403 });
+      }
+
       const ip = request.headers.get("CF-Connecting-IP") || "0.0.0.0";
       const country = request.cf?.country || "Unknown";
       const region = ARAB_COUNTRIES.has(country) ? "arab" : "intl";
@@ -325,6 +332,6 @@ export default {
 
       return stub.fetch(new Request(request, { headers }));
     }
-    return new Response("Random Chat App Server Running.", { status: 200 });
+    return new Response("Sodfa Chat Server Running.", { status: 200 });
   },
 };
