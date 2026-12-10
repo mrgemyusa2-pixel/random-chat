@@ -1,45 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 
 const BAD_WORDS = ["سبام_تجريبي"];
-const COOLDOWN_MS = 90 * 1000;
-const PENALTY_LEVELS = [
-  15 * 60 * 1000,       // المرحلة 1: 15 دقيقة
-  2 * 60 * 60 * 1000,   // المرحلة 2: ساعتين
-  24 * 60 * 60 * 1000,  // المرحلة 3: 24 ساعة
-  -1                    // المرحلة 4: حظر دائم
-];
+const COOLDOWN_MS = 90 * 1000; // منع تكرار نفس الشخص لمدة 90 ثانية
+const BAN_DURATION_MS = 30 * 60 * 1000; // مدة الحظر 30 دقيقة
 
 export class ChatMatchmaker extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.ipReports = new Map();
-    this.ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS penalties (
-          client_hash TEXT PRIMARY KEY,
-          strikes INTEGER NOT NULL DEFAULT 0,
-          ban_until INTEGER NOT NULL DEFAULT 0
-        )
-      `);
-    });
-  }
-
-  getPenalty(clientHash) {
-    const rows = this.ctx.storage.sql
-      .exec("SELECT strikes, ban_until FROM penalties WHERE client_hash = ?", clientHash)
-      .toArray();
-    return rows.length > 0 ? rows[0] : { strikes: 0, ban_until: 0 };
-  }
-
-  setPenalty(clientHash, strikes, banUntil) {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO penalties (client_hash, strikes, ban_until)
-       VALUES (?, ?, ?)
-       ON CONFLICT(client_hash) DO UPDATE SET strikes = excluded.strikes, ban_until = excluded.ban_until`,
-      clientHash,
-      strikes,
-      banUntil
-    );
+    this.ipReports = new Map(); // clientHash -> Set of reporterHashes
+    this.ipBans = new Map();    // clientHash -> banExpiresAt
   }
 
   async fetch(request) {
@@ -55,13 +24,17 @@ export class ChatMatchmaker extends DurableObject {
 
     this.ctx.acceptWebSocket(server);
 
-    const penalty = this.getPenalty(clientHash);
-    if (penalty.ban_until === -1 || penalty.ban_until > Date.now()) {
+    // التحقق إذا كان المستخدم محظوراً حالياً
+    const banUntil = this.ipBans.get(clientHash) || 0;
+    if (banUntil > Date.now()) {
       try {
-        server.send(JSON.stringify({ type: "banned", permanent: penalty.ban_until === -1 }));
-        server.close(1008, "Banned");
+        server.send(JSON.stringify({ type: "banned" }));
+        server.close(1008, "Temporarily banned");
       } catch {}
       return new Response(null, { status: 101, webSocket: client });
+    } else if (banUntil > 0) {
+      this.ipBans.delete(clientHash);
+      this.ipReports.delete(clientHash);
     }
 
     const id = crypto.randomUUID();
@@ -72,8 +45,8 @@ export class ChatMatchmaker extends DurableObject {
       partnerId: null,
       waiting: false,
       interests: [],
-      recent: [],
-      blockedHashes: [],
+      recent: [],        // [{ hash, until }]
+      blockedHashes: [], // من تم الإبلاغ عنهم في هذه الجلسة
       msgWindowStart: 0,
       msgCount: 0,
     });
@@ -92,7 +65,7 @@ export class ChatMatchmaker extends DurableObject {
 
   canPair(attA, attB, now) {
     if (!attA || !attB) return false;
-    if (attA.clientHash === attB.clientHash) return false;
+    if (attA.clientHash === attB.clientHash) return false; // منع مطابقة نفس الشخص مع نفسه
     if ((attA.blockedHashes || []).includes(attB.clientHash)) return false;
     if ((attB.blockedHashes || []).includes(attA.clientHash)) return false;
 
@@ -153,6 +126,7 @@ export class ChatMatchmaker extends DurableObject {
       partner.waiting = false;
       partner.partnerId = me.id;
 
+      // تسجيل الطرفين في قائمة التهدئة لمنع تكرار المقابلة
       me.recent.push({ hash: partner.clientHash, until: now + COOLDOWN_MS });
       partner.recent = (partner.recent || []).filter((r) => r.until > now).slice(-10);
       partner.recent.push({ hash: me.clientHash, until: now + COOLDOWN_MS });
@@ -230,12 +204,14 @@ export class ChatMatchmaker extends DurableObject {
     if (data.type === "report") {
       const partner = partnerWs.deserializeAttachment();
       if (partner) {
+        // منع المبلغ من مقابلة هذا الشخص نهائيا في الجلسة
         me.blockedHashes = (me.blockedHashes || []).slice(-20);
         if (!me.blockedHashes.includes(partner.clientHash)) {
           me.blockedHashes.push(partner.clientHash);
           ws.serializeAttachment(me);
         }
 
+        // تسجيل البلاغ على بصمة الشخص من مُبلغين مختلفين فقط
         let reporters = this.ipReports.get(partner.clientHash);
         if (!reporters) {
           reporters = new Set();
@@ -244,16 +220,9 @@ export class ChatMatchmaker extends DurableObject {
         reporters.add(me.clientHash);
 
         if (reporters.size >= 3) {
-          this.ipReports.delete(partner.clientHash);
-          const current = this.getPenalty(partner.clientHash);
-          const newStrikes = (current.strikes || 0) + 1;
-          const dur = PENALTY_LEVELS[Math.min(newStrikes - 1, PENALTY_LEVELS.length - 1)];
-          const banUntil = dur === -1 ? -1 : Date.now() + dur;
-
-          this.setPenalty(partner.clientHash, newStrikes, banUntil);
-
+          this.ipBans.set(partner.clientHash, Date.now() + BAN_DURATION_MS);
           try {
-            partnerWs.send(JSON.stringify({ type: "banned", permanent: banUntil === -1 }));
+            partnerWs.send(JSON.stringify({ type: "banned" }));
             partnerWs.close(1008, "Banned");
           } catch {}
         }
