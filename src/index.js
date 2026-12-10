@@ -9,11 +9,6 @@ const PENALTY_LEVELS = [
   -1                    // المرحلة 4: حظر دائم
 ];
 
-const ARAB_COUNTRIES = new Set([
-  "EG", "SA", "AE", "KW", "QA", "BH", "OM", "JO", "LB", "SY", "IQ",
-  "YE", "PS", "SD", "LY", "TN", "DZ", "MA", "MR", "SO", "DJ", "KM"
-]);
-
 export class ChatMatchmaker extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -52,8 +47,7 @@ export class ChatMatchmaker extends DurableObject {
       return new Response("Expected WebSocket", { status: 426 });
     }
 
-    const country = (request.cf?.country || request.headers.get("X-User-Country") || "Unknown").toUpperCase();
-    const region = ARAB_COUNTRIES.has(country) ? "arab" : "intl";
+    const country = request.cf?.country || request.headers.get("X-User-Country") || "Unknown";
     const clientHash = request.headers.get("X-Client-Hash") || crypto.randomUUID();
 
     const pair = new WebSocketPair();
@@ -75,9 +69,9 @@ export class ChatMatchmaker extends DurableObject {
       id,
       clientHash,
       country,
-      region,
       partnerId: null,
       waiting: false,
+      interests: [],
       recent: [],
       blockedHashes: [],
       msgWindowStart: 0,
@@ -98,7 +92,6 @@ export class ChatMatchmaker extends DurableObject {
 
   canPair(attA, attB, now) {
     if (!attA || !attB) return false;
-    if (attA.region !== attB.region) return false; // عرب مع عرب، وأجانب مع أجانب تلقائيا
     if (attA.clientHash === attB.clientHash) return false;
     if ((attA.blockedHashes || []).includes(attB.clientHash)) return false;
     if ((attB.blockedHashes || []).includes(attA.clientHash)) return false;
@@ -108,7 +101,7 @@ export class ChatMatchmaker extends DurableObject {
     return !recentA && !recentB;
   }
 
-  findMatch(ws) {
+  findMatch(ws, interests = [], allowRandom = true) {
     const me = ws.deserializeAttachment();
     if (!me) return;
 
@@ -117,15 +110,39 @@ export class ChatMatchmaker extends DurableObject {
     const now = Date.now();
     me.recent = (me.recent || []).filter((r) => r.until > now).slice(-10);
 
-    const sockets = this.ctx.getWebSockets();
-    let partnerWs = null;
+    const cleanInterests = Array.isArray(interests)
+      ? interests.map((i) => String(i).trim().toLowerCase()).filter(Boolean).slice(0, 8)
+      : [];
 
-    for (const s of sockets) {
-      if (s === ws) continue;
-      const att = s.deserializeAttachment();
-      if (att && att.waiting && this.canPair(me, att, now)) {
-        partnerWs = s;
-        break;
+    me.interests = cleanInterests;
+    const sockets = this.ctx.getWebSockets();
+
+    let partnerWs = null;
+    let sharedInterests = [];
+
+    if (cleanInterests.length > 0) {
+      for (const s of sockets) {
+        if (s === ws) continue;
+        const att = s.deserializeAttachment();
+        if (att && att.waiting && this.canPair(me, att, now) && Array.isArray(att.interests) && att.interests.length > 0) {
+          const common = cleanInterests.filter((tag) => att.interests.includes(tag));
+          if (common.length > 0) {
+            partnerWs = s;
+            sharedInterests = common;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!partnerWs && (cleanInterests.length === 0 || allowRandom)) {
+      for (const s of sockets) {
+        if (s === ws) continue;
+        const att = s.deserializeAttachment();
+        if (att && att.waiting && this.canPair(me, att, now)) {
+          partnerWs = s;
+          break;
+        }
       }
     }
 
@@ -143,13 +160,13 @@ export class ChatMatchmaker extends DurableObject {
       ws.serializeAttachment(me);
       partnerWs.serializeAttachment(partner);
 
-      ws.send(JSON.stringify({ type: "matched", country: partner.country, shared: [], role: "caller" }));
-      partnerWs.send(JSON.stringify({ type: "matched", country: me.country, shared: [], role: "callee" }));
+      ws.send(JSON.stringify({ type: "matched", country: partner.country, shared: sharedInterests, role: "caller" }));
+      partnerWs.send(JSON.stringify({ type: "matched", country: me.country, shared: sharedInterests, role: "callee" }));
     } else {
       me.waiting = true;
       me.partnerId = null;
       ws.serializeAttachment(me);
-      ws.send(JSON.stringify({ type: "waiting", hasInterests: false }));
+      ws.send(JSON.stringify({ type: "waiting", hasInterests: cleanInterests.length > 0 }));
     }
   }
 
@@ -191,7 +208,7 @@ export class ChatMatchmaker extends DurableObject {
     try { data = JSON.parse(raw); } catch { return; }
 
     if (data.type === "find") {
-      this.findMatch(ws);
+      this.findMatch(ws, data.interests, !!data.allowRandom);
       return;
     }
 
@@ -241,7 +258,7 @@ export class ChatMatchmaker extends DurableObject {
           } catch {}
         }
       }
-      this.findMatch(ws);
+      this.findMatch(ws, me.interests, true);
       return;
     }
 
