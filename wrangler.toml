@@ -1,11 +1,14 @@
 name = "random-chat"
 main = "src/index.js"
-compatibility_date = "2026-08-13"
+compatibility_date = "2024-11-01"
+
+[ai]
+binding = "AI"
 
 [[durable_objects.bindings]]
-name = "MATCHMAKER"
-class_name = "ChatMatchmaker"
+name = "CHAT_ROOM"
+class_name = "ChatRoom"
 
 [[migrations]]
 tag = "v1"
-new_sqlite_classes = ["ChatMatchmaker"]
+new_sqlite_classes = ["ChatRoom"]
