@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
+const BAD_WORDS = ["سبام_تجريبي"]; // أضف أي كلمات ممنوعة تريد حظرها هنا
+
 export class ChatMatchmaker extends DurableObject {
   async fetch(request) {
     if (request.headers.get("Upgrade") !== "websocket") {
@@ -7,6 +9,8 @@ export class ChatMatchmaker extends DurableObject {
     }
 
     const country = request.cf?.country || request.headers.get("X-User-Country") || "Unknown";
+    const verified = request.headers.get("X-Turnstile-Verified") === "1";
+
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
@@ -15,6 +19,7 @@ export class ChatMatchmaker extends DurableObject {
     server.serializeAttachment({
       id,
       country,
+      verified,
       partnerId: null,
       waiting: false,
       interests: [],
@@ -87,8 +92,8 @@ export class ChatMatchmaker extends DurableObject {
       ws.serializeAttachment(me);
       partnerWs.serializeAttachment(partner);
 
-      ws.send(JSON.stringify({ type: "matched", country: partner.country, shared: sharedInterests }));
-      partnerWs.send(JSON.stringify({ type: "matched", country: me.country, shared: sharedInterests }));
+      ws.send(JSON.stringify({ type: "matched", country: partner.country, shared: sharedInterests, role: "caller" }));
+      partnerWs.send(JSON.stringify({ type: "matched", country: me.country, shared: sharedInterests, role: "callee" }));
     } else {
       me.waiting = true;
       me.partnerId = null;
@@ -149,6 +154,11 @@ export class ChatMatchmaker extends DurableObject {
     const partnerWs = this.getSocketById(me.partnerId);
     if (!partnerWs) return;
 
+    if (data.type === "signal" && data.payload) {
+      partnerWs.send(JSON.stringify({ type: "signal", payload: data.payload }));
+      return;
+    }
+
     if (data.type === "report") {
       const partner = partnerWs.deserializeAttachment();
       if (partner) {
@@ -181,7 +191,7 @@ export class ChatMatchmaker extends DurableObject {
       ws.serializeAttachment(me);
 
       if (me.msgCount > 6) {
-        ws.send(JSON.stringify({ type: "sys_warn", text: "تمهل قليلاً، أنت ترسل الرسائل بسرعة كبيرة." }));
+        ws.send(JSON.stringify({ type: "sys_warn", text: "تمهل قليلا، انت ترسل الرسائل بسرعة كبيرة." }));
         return;
       }
 
@@ -189,7 +199,13 @@ export class ChatMatchmaker extends DurableObject {
       if (!text) return;
 
       if (/(https?:\/\/|www\.)/i.test(text)) {
-        ws.send(JSON.stringify({ type: "sys_warn", text: "غير مسموح بإرسال الروابط لحماية المستخدمين." }));
+        ws.send(JSON.stringify({ type: "sys_warn", text: "غير مسموح بارسال الروابط لحماية المستخدمين." }));
+        return;
+      }
+
+      const lower = text.toLowerCase();
+      if (BAD_WORDS.some((w) => w && lower.includes(w))) {
+        ws.send(JSON.stringify({ type: "sys_warn", text: "تحتوي رسالتك على كلمات غير مسموح بها." }));
         return;
       }
 
@@ -208,14 +224,40 @@ export class ChatMatchmaker extends DurableObject {
   }
 }
 
+async function verifyTurnstile(token, secret, ip) {
+  if (!secret) return true; // يعمل تلقائيا حتى تضع مفتاح Turnstile
+  if (!token) return false;
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ secret, response: token, remoteip: ip }),
+    });
+    const out = await res.json();
+    return !!out.success;
+  } catch {
+    return false;
+  }
+}
+
 export default {
   async fetch(request, env) {
     if (request.headers.get("Upgrade") === "websocket") {
+      const url = new URL(request.url);
+      const token = url.searchParams.get("cf_token") || "";
+      const ip = request.headers.get("CF-Connecting-IP") || "";
+
+      const ok = await verifyTurnstile(token, env.TURNSTILE_SECRET, ip);
+      if (!ok) {
+        return new Response("Bot verification failed", { status: 403 });
+      }
+
       const id = env.MATCHMAKER.idFromName("global-lobby");
       const stub = env.MATCHMAKER.get(id);
 
       const headers = new Headers(request.headers);
       headers.set("X-User-Country", request.cf?.country || "Unknown");
+      headers.set("X-Turnstile-Verified", "1");
 
       return stub.fetch(new Request(request, { headers }));
     }
