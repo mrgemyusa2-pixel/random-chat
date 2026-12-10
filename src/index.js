@@ -28,19 +28,6 @@ async function hashIP(ip) {
 }
 
 export class ChatMatchmaker extends DurableObject {
-  constructor(ctx, env) {
-    super(ctx, env);
-    this.ctx.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS penalties (
-        ip_hash TEXT PRIMARY KEY,
-        level INTEGER NOT NULL DEFAULT 0,
-        banned_until INTEGER NOT NULL DEFAULT 0,
-        reporters TEXT NOT NULL DEFAULT '[]',
-        updated_at INTEGER NOT NULL DEFAULT 0
-      )
-    `);
-  }
-
   async fetch(request) {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
@@ -50,7 +37,7 @@ export class ChatMatchmaker extends DurableObject {
     const region = request.headers.get("X-User-Region") || "intl";
     const ipHash = request.headers.get("X-User-Hash") || "anon";
 
-    const ban = this.checkBan(ipHash);
+    const ban = await this.checkBan(ipHash);
     if (ban.blocked) {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -81,36 +68,36 @@ export class ChatMatchmaker extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  checkBan(ipHash) {
-    const rows = this.ctx.storage.sql
-      .exec("SELECT level, banned_until FROM penalties WHERE ip_hash = ?", ipHash)
-      .toArray();
-    if (!rows.length) return { blocked: false };
-    const row = rows[0];
-    if (row.banned_until === -1 || row.banned_until > Date.now()) {
-      return { blocked: true, until: row.banned_until, level: row.level };
+  async checkBan(ipHash) {
+    try {
+      const rec = await this.ctx.storage.get("pen_" + ipHash);
+      if (!rec) return { blocked: false };
+      if (rec.bannedUntil === -1 || rec.bannedUntil > Date.now()) {
+        return { blocked: true, until: rec.bannedUntil, level: rec.level };
+      }
+      return { blocked: false };
+    } catch {
+      return { blocked: false };
     }
-    return { blocked: false };
   }
 
-  applyReport(targetIpHash, reporterIpHash) {
+  async applyReport(targetIpHash, reporterIpHash) {
     const now = Date.now();
-    const rows = this.ctx.storage.sql
-      .exec("SELECT level, banned_until, reporters FROM penalties WHERE ip_hash = ?", targetIpHash)
-      .toArray();
+    const key = "pen_" + targetIpHash;
+    const existing = (await this.ctx.storage.get(key)) || {
+      level: 0,
+      bannedUntil: 0,
+      reporters: []
+    };
 
-    let level = 0;
-    let reporters = [];
-    if (rows.length) {
-      level = rows[0].level;
-      try { reporters = JSON.parse(rows[0].reporters || "[]"); } catch { reporters = []; }
-    }
+    let level = existing.level || 0;
+    let reporters = Array.isArray(existing.reporters) ? existing.reporters : [];
+    let bannedUntil = existing.bannedUntil || 0;
 
     if (!reporters.includes(reporterIpHash)) {
       reporters.push(reporterIpHash);
     }
 
-    let bannedUntil = rows.length ? rows[0].banned_until : 0;
     if (reporters.length >= 3) {
       const nextLevel = Math.min(level + 1, BAN_DURATIONS.length);
       const dur = BAN_DURATIONS[nextLevel - 1];
@@ -119,16 +106,12 @@ export class ChatMatchmaker extends DurableObject {
       reporters = [];
     }
 
-    this.ctx.storage.sql.exec(
-      `INSERT INTO penalties (ip_hash, level, banned_until, reporters, updated_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(ip_hash) DO UPDATE SET
-         level = excluded.level,
-         banned_until = excluded.banned_until,
-         reporters = excluded.reporters,
-         updated_at = excluded.updated_at`,
-      targetIpHash, level, bannedUntil, JSON.stringify(reporters), now
-    );
+    await this.ctx.storage.put(key, {
+      level,
+      bannedUntil,
+      reporters,
+      updatedAt: now
+    });
 
     if (bannedUntil === -1 || bannedUntil > now) {
       for (const s of this.ctx.getWebSockets()) {
@@ -269,7 +252,7 @@ export class ChatMatchmaker extends DurableObject {
       if (partner) {
         me.blockedHashes = [...new Set([...(me.blockedHashes || []), partner.ipHash])].slice(-20);
         ws.serializeAttachment(me);
-        this.applyReport(partner.ipHash, me.ipHash);
+        await this.applyReport(partner.ipHash, me.ipHash);
       }
       this.findMatch(ws);
       return;
