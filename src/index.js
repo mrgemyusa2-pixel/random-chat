@@ -1,31 +1,81 @@
 import { DurableObject } from "cloudflare:workers";
 
-const BAD_WORDS = ["سبام_تجريبي"]; // أضف أي كلمات ممنوعة تريد حظرها هنا
+const BAD_WORDS = ["سبام_تجريبي"];
+const COOLDOWN_MS = 90 * 1000;
+const PENALTY_LEVELS = [
+  15 * 60 * 1000,       // المرحلة 1: 15 دقيقة
+  2 * 60 * 60 * 1000,   // المرحلة 2: ساعتين
+  24 * 60 * 60 * 1000,  // المرحلة 3: 24 ساعة
+  -1                    // المرحلة 4: حظر دائم
+];
 
 export class ChatMatchmaker extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ipReports = new Map();
+    this.ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS penalties (
+          client_hash TEXT PRIMARY KEY,
+          strikes INTEGER NOT NULL DEFAULT 0,
+          ban_until INTEGER NOT NULL DEFAULT 0
+        )
+      `);
+    });
+  }
+
+  getPenalty(clientHash) {
+    const rows = this.ctx.storage.sql
+      .exec("SELECT strikes, ban_until FROM penalties WHERE client_hash = ?", clientHash)
+      .toArray();
+    return rows.length > 0 ? rows[0] : { strikes: 0, ban_until: 0 };
+  }
+
+  setPenalty(clientHash, strikes, banUntil) {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO penalties (client_hash, strikes, ban_until)
+       VALUES (?, ?, ?)
+       ON CONFLICT(client_hash) DO UPDATE SET strikes = excluded.strikes, ban_until = excluded.ban_until`,
+      clientHash,
+      strikes,
+      banUntil
+    );
+  }
+
   async fetch(request) {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
 
     const country = request.cf?.country || request.headers.get("X-User-Country") || "Unknown";
-    const verified = request.headers.get("X-Turnstile-Verified") === "1";
+    const clientHash = request.headers.get("X-Client-Hash") || crypto.randomUUID();
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
     this.ctx.acceptWebSocket(server);
+
+    const penalty = this.getPenalty(clientHash);
+    if (penalty.ban_until === -1 || penalty.ban_until > Date.now()) {
+      try {
+        server.send(JSON.stringify({ type: "banned", permanent: penalty.ban_until === -1 }));
+        server.close(1008, "Banned");
+      } catch {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     const id = crypto.randomUUID();
     server.serializeAttachment({
       id,
+      clientHash,
       country,
-      verified,
       partnerId: null,
       waiting: false,
       interests: [],
+      recent: [],
+      blockedHashes: [],
       msgWindowStart: 0,
       msgCount: 0,
-      reports: 0,
     });
 
     this.broadcastOnlineCount();
@@ -40,11 +90,25 @@ export class ChatMatchmaker extends DurableObject {
     }
   }
 
+  canPair(attA, attB, now) {
+    if (!attA || !attB) return false;
+    if (attA.clientHash === attB.clientHash) return false;
+    if ((attA.blockedHashes || []).includes(attB.clientHash)) return false;
+    if ((attB.blockedHashes || []).includes(attA.clientHash)) return false;
+
+    const recentA = (attA.recent || []).some((r) => r.hash === attB.clientHash && r.until > now);
+    const recentB = (attB.recent || []).some((r) => r.hash === attA.clientHash && r.until > now);
+    return !recentA && !recentB;
+  }
+
   findMatch(ws, interests = [], allowRandom = true) {
     const me = ws.deserializeAttachment();
     if (!me) return;
 
     this.unpair(ws, true);
+
+    const now = Date.now();
+    me.recent = (me.recent || []).filter((r) => r.until > now).slice(-10);
 
     const cleanInterests = Array.isArray(interests)
       ? interests.map((i) => String(i).trim().toLowerCase()).filter(Boolean).slice(0, 8)
@@ -60,7 +124,7 @@ export class ChatMatchmaker extends DurableObject {
       for (const s of sockets) {
         if (s === ws) continue;
         const att = s.deserializeAttachment();
-        if (att && att.waiting && Array.isArray(att.interests) && att.interests.length > 0) {
+        if (att && att.waiting && this.canPair(me, att, now) && Array.isArray(att.interests) && att.interests.length > 0) {
           const common = cleanInterests.filter((tag) => att.interests.includes(tag));
           if (common.length > 0) {
             partnerWs = s;
@@ -75,7 +139,7 @@ export class ChatMatchmaker extends DurableObject {
       for (const s of sockets) {
         if (s === ws) continue;
         const att = s.deserializeAttachment();
-        if (att && att.waiting) {
+        if (att && att.waiting && this.canPair(me, att, now)) {
           partnerWs = s;
           break;
         }
@@ -88,6 +152,10 @@ export class ChatMatchmaker extends DurableObject {
       me.partnerId = partner.id;
       partner.waiting = false;
       partner.partnerId = me.id;
+
+      me.recent.push({ hash: partner.clientHash, until: now + COOLDOWN_MS });
+      partner.recent = (partner.recent || []).filter((r) => r.until > now).slice(-10);
+      partner.recent.push({ hash: me.clientHash, until: now + COOLDOWN_MS });
 
       ws.serializeAttachment(me);
       partnerWs.serializeAttachment(partner);
@@ -162,12 +230,31 @@ export class ChatMatchmaker extends DurableObject {
     if (data.type === "report") {
       const partner = partnerWs.deserializeAttachment();
       if (partner) {
-        partner.reports = (partner.reports || 0) + 1;
-        partnerWs.serializeAttachment(partner);
-        if (partner.reports >= 3) {
+        me.blockedHashes = (me.blockedHashes || []).slice(-20);
+        if (!me.blockedHashes.includes(partner.clientHash)) {
+          me.blockedHashes.push(partner.clientHash);
+          ws.serializeAttachment(me);
+        }
+
+        let reporters = this.ipReports.get(partner.clientHash);
+        if (!reporters) {
+          reporters = new Set();
+          this.ipReports.set(partner.clientHash, reporters);
+        }
+        reporters.add(me.clientHash);
+
+        if (reporters.size >= 3) {
+          this.ipReports.delete(partner.clientHash);
+          const current = this.getPenalty(partner.clientHash);
+          const newStrikes = (current.strikes || 0) + 1;
+          const dur = PENALTY_LEVELS[Math.min(newStrikes - 1, PENALTY_LEVELS.length - 1)];
+          const banUntil = dur === -1 ? -1 : Date.now() + dur;
+
+          this.setPenalty(partner.clientHash, newStrikes, banUntil);
+
           try {
-            partnerWs.send(JSON.stringify({ type: "banned" }));
-            partnerWs.close(1008, "Reported");
+            partnerWs.send(JSON.stringify({ type: "banned", permanent: banUntil === -1 }));
+            partnerWs.close(1008, "Banned");
           } catch {}
         }
       }
@@ -224,8 +311,14 @@ export class ChatMatchmaker extends DurableObject {
   }
 }
 
+async function hashIP(ip) {
+  const data = new TextEncoder().encode(ip || "unknown");
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest)).slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function verifyTurnstile(token, secret, ip) {
-  if (!secret) return true; // يعمل تلقائيا حتى تضع مفتاح Turnstile
+  if (!secret) return true;
   if (!token) return false;
   try {
     const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
@@ -252,12 +345,13 @@ export default {
         return new Response("Bot verification failed", { status: 403 });
       }
 
+      const clientHash = await hashIP(ip);
       const id = env.MATCHMAKER.idFromName("global-lobby");
       const stub = env.MATCHMAKER.get(id);
 
       const headers = new Headers(request.headers);
       headers.set("X-User-Country", request.cf?.country || "Unknown");
-      headers.set("X-Turnstile-Verified", "1");
+      headers.set("X-Client-Hash", clientHash);
 
       return stub.fetch(new Request(request, { headers }));
     }
