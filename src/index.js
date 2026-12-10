@@ -1,373 +1,266 @@
 import { DurableObject } from "cloudflare:workers";
 
-const ARAB_COUNTRIES = new Set([
-  "EG", "SA", "AE", "KW", "QA", "BH", "OM", "JO", "LB", "SY", "IQ",
-  "YE", "PS", "SD", "LY", "TN", "DZ", "MA", "MR", "SO", "DJ", "KM"
-]);
+const BAD_WORDS = ["سبام_تجريبي"]; // أضف أي كلمات ممنوعة تريد حظرها هنا
 
-const COOLDOWN_MS = 90_000;
-const BAN_DURATIONS = [
-  15 * 60 * 1000,
-  2 * 60 * 60 * 1000,
-  24 * 60 * 60 * 1000,
-  -1
-];
-
-const BAD_WORDS = [
-  "كسم", "شرموط", "متناك", "خول", "عرص", "منيوك", "قحبة",
-  "fuck", "bitch", "whore", "slut", "nigger", "faggot"
-];
-
-async function hashIP(ip) {
-  const data = new TextEncoder().encode(ip + "_rc_salt_2026");
-  const buf = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(buf))
-    .slice(0, 12)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function verifyTurnstile(token, ip, secret) {
-  if (!secret) return true;
-  if (!token) return false;
-  try {
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ secret, response: token, remoteip: ip })
-    });
-    const data = await res.json();
-    return Boolean(data.success);
-  } catch {
-    return false;
-  }
-}
-
-function hasBlockedLink(text) {
-  return /(https?:\/\/|www\.)/i.test(text);
-}
-
-function hasBadWord(text) {
-  const low = text.toLowerCase();
-  return BAD_WORDS.some((w) => low.includes(w));
-}
-
-export default {
-  async fetch(request, env) {
-    if (request.headers.get("Upgrade") !== "websocket") {
-      return new Response("Random Chat Worker Active", { status: 200 });
-    }
-
-    const url = new URL(request.url);
-    const ip = request.headers.get("CF-Connecting-IP") || "0.0.0.0";
-    const country = request.cf?.country || "XX";
-    const region = ARAB_COUNTRIES.has(country) ? "arab" : "intl";
-    const token = url.searchParams.get("token") || "";
-
-    const valid = await verifyTurnstile(token, ip, env.TURNSTILE_SECRET);
-    if (!valid) {
-      return new Response("Turnstile verification failed", { status: 403 });
-    }
-
-    const ipHash = await hashIP(ip);
-    const id = env.CHAT_ROOM.idFromName("global-room-v1");
-    const stub = env.CHAT_ROOM.get(id);
-
-    const u = new URL(request.url);
-    u.searchParams.set("h", ipHash);
-    u.searchParams.set("r", region);
-
-    return stub.fetch(new Request(u.toString(), request));
-  }
-};
-
-export class ChatRoom extends DurableObject {
-  constructor(ctx, env) {
-    super(ctx, env);
-    this.ctx.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS penalties (
-        ip_hash TEXT PRIMARY KEY,
-        level INTEGER NOT NULL DEFAULT 0,
-        banned_until INTEGER NOT NULL DEFAULT 0,
-        reporters TEXT NOT NULL DEFAULT '[]',
-        updated_at INTEGER NOT NULL DEFAULT 0
-      )
-    `);
-  }
-
+export class ChatMatchmaker extends DurableObject {
   async fetch(request) {
-    const u = new URL(request.url);
-    const ipHash = u.searchParams.get("h") || "anon";
-    const region = u.searchParams.get("r") || "intl";
-
-    const ban = this.checkBan(ipHash);
-    if (ban.blocked) {
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair);
-      this.ctx.acceptWebSocket(server);
-      server.send(JSON.stringify({
-        type: "banned",
-        until: ban.until,
-        level: ban.level
-      }));
-      server.close(1008, "Banned");
-      return new Response(null, { status: 101, webSocket: client });
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected WebSocket", { status: 426 });
     }
+
+    const country = request.cf?.country || request.headers.get("X-User-Country") || "Unknown";
+    const verified = request.headers.get("X-Turnstile-Verified") === "1";
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
     this.ctx.acceptWebSocket(server);
+    const id = crypto.randomUUID();
     server.serializeAttachment({
-      id: crypto.randomUUID(),
-      ipHash,
-      region,
-      status: "idle",
+      id,
+      country,
+      verified,
       partnerId: null,
-      recent: [],
-      blockedHashes: [],
-      msgTimes: []
+      waiting: false,
+      interests: [],
+      msgWindowStart: 0,
+      msgCount: 0,
+      reports: 0,
     });
 
-    this.broadcastOnline();
+    this.broadcastOnlineCount();
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  checkBan(ipHash) {
-    const rows = this.ctx.storage.sql
-      .exec("SELECT level, banned_until FROM penalties WHERE ip_hash = ?", ipHash)
-      .toArray();
-    if (!rows.length) return { blocked: false };
-    const row = rows[0];
-    if (row.banned_until === -1 || row.banned_until > Date.now()) {
-      return { blocked: true, until: row.banned_until, level: row.level };
+  broadcastOnlineCount() {
+    const sockets = this.ctx.getWebSockets();
+    const payload = JSON.stringify({ type: "online", count: sockets.length });
+    for (const s of sockets) {
+      try { s.send(payload); } catch {}
     }
-    return { blocked: false };
   }
 
-  applyReport(targetIpHash, reporterIpHash) {
-    const now = Date.now();
-    const rows = this.ctx.storage.sql
-      .exec("SELECT level, banned_until, reporters FROM penalties WHERE ip_hash = ?", targetIpHash)
-      .toArray();
+  findMatch(ws, interests = [], allowRandom = true) {
+    const me = ws.deserializeAttachment();
+    if (!me) return;
 
-    let level = 0;
-    let reporters = [];
-    if (rows.length) {
-      level = rows[0].level;
-      try { reporters = JSON.parse(rows[0].reporters || "[]"); } catch { reporters = []; }
-    }
+    this.unpair(ws, true);
 
-    if (!reporters.includes(reporterIpHash)) {
-      reporters.push(reporterIpHash);
-    }
+    const cleanInterests = Array.isArray(interests)
+      ? interests.map((i) => String(i).trim().toLowerCase()).filter(Boolean).slice(0, 8)
+      : [];
 
-    let bannedUntil = rows.length ? rows[0].banned_until : 0;
-    if (reporters.length >= 3) {
-      const nextLevel = Math.min(level + 1, BAN_DURATIONS.length);
-      const dur = BAN_DURATIONS[nextLevel - 1];
-      bannedUntil = dur === -1 ? -1 : now + dur;
-      level = nextLevel;
-      reporters = [];
-    }
+    me.interests = cleanInterests;
+    const sockets = this.ctx.getWebSockets();
 
-    this.ctx.storage.sql.exec(
-      `INSERT INTO penalties (ip_hash, level, banned_until, reporters, updated_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(ip_hash) DO UPDATE SET
-         level = excluded.level,
-         banned_until = excluded.banned_until,
-         reporters = excluded.reporters,
-         updated_at = excluded.updated_at`,
-      targetIpHash, level, bannedUntil, JSON.stringify(reporters), now
-    );
+    let partnerWs = null;
+    let sharedInterests = [];
 
-    if (bannedUntil === -1 || bannedUntil > now) {
-      for (const sock of this.ctx.getWebSockets()) {
-        const a = sock.deserializeAttachment();
-        if (a && a.ipHash === targetIpHash) {
-          this.disconnectPartner(sock, a);
-          try {
-            sock.send(JSON.stringify({ type: "banned", until: bannedUntil, level }));
-            sock.close(1008, "Banned");
-          } catch {}
+    if (cleanInterests.length > 0) {
+      for (const s of sockets) {
+        if (s === ws) continue;
+        const att = s.deserializeAttachment();
+        if (att && att.waiting && Array.isArray(att.interests) && att.interests.length > 0) {
+          const common = cleanInterests.filter((tag) => att.interests.includes(tag));
+          if (common.length > 0) {
+            partnerWs = s;
+            sharedInterests = common;
+            break;
+          }
         }
       }
     }
+
+    if (!partnerWs && (cleanInterests.length === 0 || allowRandom)) {
+      for (const s of sockets) {
+        if (s === ws) continue;
+        const att = s.deserializeAttachment();
+        if (att && att.waiting) {
+          partnerWs = s;
+          break;
+        }
+      }
+    }
+
+    if (partnerWs) {
+      const partner = partnerWs.deserializeAttachment();
+      me.waiting = false;
+      me.partnerId = partner.id;
+      partner.waiting = false;
+      partner.partnerId = me.id;
+
+      ws.serializeAttachment(me);
+      partnerWs.serializeAttachment(partner);
+
+      ws.send(JSON.stringify({ type: "matched", country: partner.country, shared: sharedInterests, role: "caller" }));
+      partnerWs.send(JSON.stringify({ type: "matched", country: me.country, shared: sharedInterests, role: "callee" }));
+    } else {
+      me.waiting = true;
+      me.partnerId = null;
+      ws.serializeAttachment(me);
+      ws.send(JSON.stringify({ type: "waiting", hasInterests: cleanInterests.length > 0 }));
+    }
   }
 
-  findSocketById(id) {
-    if (!id) return null;
-    for (const sock of this.ctx.getWebSockets()) {
-      const a = sock.deserializeAttachment();
-      if (a && a.id === id) return sock;
+  unpair(ws, autoSearchPartner = true) {
+    const me = ws.deserializeAttachment();
+    if (!me) return;
+
+    if (me.partnerId) {
+      const partnerWs = this.getSocketById(me.partnerId);
+      if (partnerWs) {
+        const partner = partnerWs.deserializeAttachment();
+        if (partner) {
+          partner.partnerId = null;
+          partner.waiting = false;
+          partnerWs.serializeAttachment(partner);
+        }
+        try {
+          partnerWs.send(JSON.stringify({
+            type: autoSearchPartner ? "partner_left_auto_search" : "partner_left"
+          }));
+        } catch {}
+      }
+    }
+    me.partnerId = null;
+    me.waiting = false;
+    ws.serializeAttachment(me);
+  }
+
+  getSocketById(targetId) {
+    for (const s of this.ctx.getWebSockets()) {
+      const att = s.deserializeAttachment();
+      if (att && att.id === targetId) return s;
     }
     return null;
   }
 
-  broadcastOnline() {
-    const count = this.ctx.getWebSockets().length;
-    const msg = JSON.stringify({ type: "online", count });
-    for (const sock of this.ctx.getWebSockets()) {
-      try { sock.send(msg); } catch {}
-    }
-  }
-
-  disconnectPartner(ws, att) {
-    if (!att || !att.partnerId) return;
-    const partner = this.findSocketById(att.partnerId);
-    if (partner) {
-      const pAtt = partner.deserializeAttachment();
-      if (pAtt) {
-        pAtt.status = "idle";
-        pAtt.partnerId = null;
-        partner.serializeAttachment(pAtt);
-      }
-      try { partner.send(JSON.stringify({ type: "partner_left" })); } catch {}
-    }
-    att.partnerId = null;
-  }
-
-  tryMatch(ws, att) {
-    const now = Date.now();
-    att.recent = (att.recent || []).filter((r) => now - r.ts < COOLDOWN_MS);
-
-    for (const candidate of this.ctx.getWebSockets()) {
-      if (candidate === ws) continue;
-      const cAtt = candidate.deserializeAttachment();
-      if (!cAtt || cAtt.status !== "searching") continue;
-      if (cAtt.region !== att.region) continue;
-
-      if (cAtt.ipHash !== att.ipHash) {
-        if ((att.blockedHashes || []).includes(cAtt.ipHash)) continue;
-        if ((cAtt.blockedHashes || []).includes(att.ipHash)) continue;
-
-        cAtt.recent = (cAtt.recent || []).filter((r) => now - r.ts < COOLDOWN_MS);
-        if (att.recent.some((r) => r.hash === cAtt.ipHash)) continue;
-        if (cAtt.recent.some((r) => r.hash === att.ipHash)) continue;
-      }
-
-      att.status = "chatting";
-      att.partnerId = cAtt.id;
-      if (cAtt.ipHash !== att.ipHash) att.recent.push({ hash: cAtt.ipHash, ts: now });
-
-      cAtt.status = "chatting";
-      cAtt.partnerId = att.id;
-      if (cAtt.ipHash !== att.ipHash) cAtt.recent.push({ hash: att.ipHash, ts: now });
-
-      ws.serializeAttachment(att);
-      candidate.serializeAttachment(cAtt);
-
-      try {
-        ws.send(JSON.stringify({ type: "matched", initiator: true }));
-        candidate.send(JSON.stringify({ type: "matched", initiator: false }));
-      } catch {}
-      return true;
-    }
-
-    att.status = "searching";
-    att.partnerId = null;
-    ws.serializeAttachment(att);
-
-    try {
-      ws.send(JSON.stringify({
-        type: "searching",
-        online: this.ctx.getWebSockets().length,
-        region: att.region
-      }));
-    } catch {}
-    return false;
-  }
-
-  webSocketMessage(ws, raw) {
-    const att = ws.deserializeAttachment();
-    if (!att) return;
-
+  async webSocketMessage(ws, raw) {
     let data;
     try { data = JSON.parse(raw); } catch { return; }
 
-    if (data.type === "find" || data.type === "search" || data.type === "skip") {
-      this.disconnectPartner(ws, att);
-      this.tryMatch(ws, att);
+    if (data.type === "find") {
+      this.findMatch(ws, data.interests, !!data.allowRandom);
       return;
     }
 
-    if (data.type === "leave") {
-      this.disconnectPartner(ws, att);
-      att.status = "idle";
-      ws.serializeAttachment(att);
+    if (data.type === "stop") {
+      this.unpair(ws, true);
+      return;
+    }
+
+    const me = ws.deserializeAttachment();
+    if (!me || !me.partnerId) return;
+    const partnerWs = this.getSocketById(me.partnerId);
+    if (!partnerWs) return;
+
+    if (data.type === "signal" && data.payload) {
+      partnerWs.send(JSON.stringify({ type: "signal", payload: data.payload }));
       return;
     }
 
     if (data.type === "report") {
-      const partner = this.findSocketById(att.partnerId);
+      const partner = partnerWs.deserializeAttachment();
       if (partner) {
-        const pAtt = partner.deserializeAttachment();
-        if (pAtt) {
-          att.blockedHashes = [...new Set([...(att.blockedHashes || []), pAtt.ipHash])].slice(-20);
-          this.applyReport(pAtt.ipHash, att.ipHash);
+        partner.reports = (partner.reports || 0) + 1;
+        partnerWs.serializeAttachment(partner);
+        if (partner.reports >= 3) {
+          try {
+            partnerWs.send(JSON.stringify({ type: "banned" }));
+            partnerWs.close(1008, "Reported");
+          } catch {}
         }
       }
-      this.disconnectPartner(ws, att);
-      att.status = "idle";
-      ws.serializeAttachment(att);
-      return;
-    }
-
-    if (data.type === "signal") {
-      if (att.status !== "chatting") return;
-      const partner = this.findSocketById(att.partnerId);
-      if (partner) {
-        try { partner.send(JSON.stringify({ type: "signal", payload: data.payload })); } catch {}
-      }
+      this.findMatch(ws, me.interests, true);
       return;
     }
 
     if (data.type === "typing") {
-      if (att.status !== "chatting") return;
-      const partner = this.findSocketById(att.partnerId);
-      if (partner) {
-        try { partner.send(JSON.stringify({ type: "typing", active: Boolean(data.active) })); } catch {}
-      }
+      partnerWs.send(JSON.stringify({ type: "typing", isTyping: !!data.isTyping }));
       return;
     }
 
-    if (data.type === "chat") {
-      if (att.status !== "chatting") return;
-      const text = String(data.text || "").trim().slice(0, 500);
+    if (data.type === "chat" && typeof data.text === "string") {
+      const now = Date.now();
+      if (now - (me.msgWindowStart || 0) > 3000) {
+        me.msgWindowStart = now;
+        me.msgCount = 1;
+      } else {
+        me.msgCount = (me.msgCount || 0) + 1;
+      }
+      ws.serializeAttachment(me);
+
+      if (me.msgCount > 6) {
+        ws.send(JSON.stringify({ type: "sys_warn", text: "تمهل قليلا، انت ترسل الرسائل بسرعة كبيرة." }));
+        return;
+      }
+
+      const text = data.text.trim().slice(0, 1000);
       if (!text) return;
 
-      const now = Date.now();
-      att.msgTimes = (att.msgTimes || []).filter((t) => now - t < 3000);
-      if (att.msgTimes.length >= 6) {
-        try { ws.send(JSON.stringify({ type: "warn", reason: "rate" })); } catch {}
-        return;
-      }
-      att.msgTimes.push(now);
-
-      if (hasBlockedLink(text) || hasBadWord(text)) {
-        ws.serializeAttachment(att);
-        try { ws.send(JSON.stringify({ type: "warn", reason: "content" })); } catch {}
+      if (/(https?:\/\/|www\.)/i.test(text)) {
+        ws.send(JSON.stringify({ type: "sys_warn", text: "غير مسموح بارسال الروابط لحماية المستخدمين." }));
         return;
       }
 
-      ws.serializeAttachment(att);
-      const partner = this.findSocketById(att.partnerId);
-      if (partner) {
-        try { partner.send(JSON.stringify({ type: "chat", text })); } catch {}
+      const lower = text.toLowerCase();
+      if (BAD_WORDS.some((w) => w && lower.includes(w))) {
+        ws.send(JSON.stringify({ type: "sys_warn", text: "تحتوي رسالتك على كلمات غير مسموح بها." }));
+        return;
       }
+
+      partnerWs.send(JSON.stringify({ type: "chat", text }));
     }
   }
 
-  webSocketClose(ws) {
-    const att = ws.deserializeAttachment();
-    if (att) this.disconnectPartner(ws, att);
-    this.broadcastOnline();
+  async webSocketClose(ws) {
+    this.unpair(ws, true);
+    this.broadcastOnlineCount();
   }
 
-  webSocketError(ws) {
-    const att = ws.deserializeAttachment();
-    if (att) this.disconnectPartner(ws, att);
-    this.broadcastOnline();
+  async webSocketError(ws) {
+    this.unpair(ws, true);
+    this.broadcastOnlineCount();
   }
 }
+
+async function verifyTurnstile(token, secret, ip) {
+  if (!secret) return true; // يعمل تلقائيا حتى تضع مفتاح Turnstile
+  if (!token) return false;
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ secret, response: token, remoteip: ip }),
+    });
+    const out = await res.json();
+    return !!out.success;
+  } catch {
+    return false;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.headers.get("Upgrade") === "websocket") {
+      const url = new URL(request.url);
+      const token = url.searchParams.get("cf_token") || "";
+      const ip = request.headers.get("CF-Connecting-IP") || "";
+
+      const ok = await verifyTurnstile(token, env.TURNSTILE_SECRET, ip);
+      if (!ok) {
+        return new Response("Bot verification failed", { status: 403 });
+      }
+
+      const id = env.MATCHMAKER.idFromName("global-lobby");
+      const stub = env.MATCHMAKER.get(id);
+
+      const headers = new Headers(request.headers);
+      headers.set("X-User-Country", request.cf?.country || "Unknown");
+      headers.set("X-Turnstile-Verified", "1");
+
+      return stub.fetch(new Request(request, { headers }));
+    }
+    return new Response("Chat server is running.", { status: 200 });
+  },
+};
