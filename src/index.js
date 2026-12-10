@@ -7,10 +7,10 @@ const ARAB_COUNTRIES = new Set([
 
 const COOLDOWN_MS = 90_000;
 const BAN_DURATIONS = [
-  15 * 60 * 1000,       // Level 1: 15 min
-  2 * 60 * 60 * 1000,   // Level 2: 2 hours
-  24 * 60 * 60 * 1000,  // Level 3: 24 hours
-  -1                    // Level 4: Permanent
+  15 * 60 * 1000,
+  2 * 60 * 60 * 1000,
+  24 * 60 * 60 * 1000,
+  -1
 ];
 
 const BAD_WORDS = [
@@ -54,11 +54,11 @@ function hasBadWord(text) {
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Random Chat Worker Active", { status: 200 });
     }
 
+    const url = new URL(request.url);
     const ip = request.headers.get("CF-Connecting-IP") || "0.0.0.0";
     const country = request.cf?.country || "XX";
     const region = ARAB_COUNTRIES.has(country) ? "arab" : "intl";
@@ -73,11 +73,11 @@ export default {
     const id = env.CHAT_ROOM.idFromName("global-room-v1");
     const stub = env.CHAT_ROOM.get(id);
 
-    const headers = new Headers(request.headers);
-    headers.set("X-Client-Hash", ipHash);
-    headers.set("X-Client-Region", region);
+    const u = new URL(request.url);
+    u.searchParams.set("h", ipHash);
+    u.searchParams.set("r", region);
 
-    return stub.fetch(new Request(request.url, { headers, method: request.method }));
+    return stub.fetch(new Request(u.toString(), request));
   }
 };
 
@@ -96,8 +96,9 @@ export class ChatRoom extends DurableObject {
   }
 
   async fetch(request) {
-    const ipHash = request.headers.get("X-Client-Hash") || "anon";
-    const region = request.headers.get("X-Client-Region") || "intl";
+    const u = new URL(request.url);
+    const ipHash = u.searchParams.get("h") || "anon";
+    const region = u.searchParams.get("r") || "intl";
 
     const ban = this.checkBan(ipHash);
     if (ban.blocked) {
@@ -123,7 +124,6 @@ export class ChatRoom extends DurableObject {
       region,
       status: "idle",
       partnerId: null,
-      lastPartnerId: null,
       recent: [],
       blockedHashes: [],
       msgTimes: []
@@ -249,12 +249,10 @@ export class ChatRoom extends DurableObject {
 
       att.status = "chatting";
       att.partnerId = cAtt.id;
-      att.lastPartnerId = cAtt.id;
       if (cAtt.ipHash !== att.ipHash) att.recent.push({ hash: cAtt.ipHash, ts: now });
 
       cAtt.status = "chatting";
       cAtt.partnerId = att.id;
-      cAtt.lastPartnerId = att.id;
       if (cAtt.ipHash !== att.ipHash) cAtt.recent.push({ hash: att.ipHash, ts: now });
 
       ws.serializeAttachment(att);
@@ -270,6 +268,14 @@ export class ChatRoom extends DurableObject {
     att.status = "searching";
     att.partnerId = null;
     ws.serializeAttachment(att);
+
+    try {
+      ws.send(JSON.stringify({
+        type: "searching",
+        online: this.ctx.getWebSockets().length,
+        region: att.region
+      }));
+    } catch {}
     return false;
   }
 
