@@ -984,6 +984,22 @@ export class ChatMatchmaker {
         return;
       }
 
+      if (data.type === "lock_feature") {
+        const feat = data.feature;
+        const reqRank = feat === "img" ? 1 : (feat === "voice" ? 2 : (feat === "call" ? 3 : 99));
+        if ((TIER_RANK[att.tier] || 0) < reqRank) {
+          this.safeSend(att.ws, { type: "sys_warn", text: "هذه الميزة تتطلب باقة VIP أعلى." });
+          return;
+        }
+        if (att.unlocked && att.unlocked[feat]) {
+          att.unlocked[feat] = false;
+          if (peer.unlocked) peer.unlocked[feat] = false;
+          this.safeSend(att.ws, { type: "feature_locked", feature: feat, byTier: att.tier, by: "me" });
+          this.safeSend(peer.ws, { type: "feature_locked", feature: feat, byTier: att.tier, by: "peer" });
+        }
+        return;
+      }
+
       if (data.type === "media_img") {
         if (!att.unlocked || !att.unlocked.img) {
           this.safeSend(att.ws, { type: "sys_warn", text: "ميزة الصور غير مفعلة في هذه الجلسة." });
