@@ -1142,11 +1142,19 @@ export class ChatMatchmaker {
     }
   }
 
+  clearGameTimers(game) {
+    if (!game) return;
+    if (game.timer) { clearTimeout(game.timer); game.timer = null; }
+    if (game.nextTimer) { clearTimeout(game.nextTimer); game.nextTimer = null; }
+  }
+
   leaveCurrentPair(me, autoNotifyPeer) {
     const peer = this.pairs.get(me);
+    if (me.game) this.clearGameTimers(me.game);
     me.game = null;
     me.pairRole = "";
     if (!peer) return;
+    if (peer.game) this.clearGameTimers(peer.game);
     peer.game = null;
     peer.pairRole = "";
     this.pairs.delete(me);
@@ -1179,7 +1187,69 @@ export class ChatMatchmaker {
     return null;
   }
 
+  scheduleTurnTimer(game, caller, callee) {
+    this.clearGameTimers(game);
+    game.timer = setTimeout(() => {
+      if (caller.game !== game || callee.game !== game || this.pairs.get(caller) !== callee || game.status !== "playing") return;
+      if (game.type === "xo") {
+        const loserRole = game.turn;
+        const winnerRole = loserRole === "caller" ? "callee" : "caller";
+        game.status = "round_over";
+        game.scores[winnerRole] += 1;
+        const sendXoTimeout = (sock) => {
+          this.safeSend(sock.ws, {
+            type: "game", event: "xo_update",
+            board: game.board, winLine: null,
+            winner: winnerRole === sock.pairRole ? "me" : "peer",
+            timeout: true,
+            isMyTurn: false,
+            scores: this.gameScoresFor(game, sock.pairRole),
+            round: game.round,
+            nextRoundMs: 2800
+          });
+        };
+        sendXoTimeout(caller);
+        sendXoTimeout(callee);
+        this.scheduleNextRound(game, caller, callee);
+      } else if (game.type === "rps") {
+        const cPicked = game.picks.caller !== null;
+        const ePicked = game.picks.callee !== null;
+        let winnerRole = "draw";
+        if (cPicked && !ePicked) { winnerRole = "caller"; game.scores.caller += 1; }
+        else if (!cPicked && ePicked) { winnerRole = "callee"; game.scores.callee += 1; }
+        else { game.scores.draws += 1; }
+        game.status = "round_over";
+        const sendRpsTimeout = (sock) => {
+          const opp = sock.pairRole === "caller" ? "callee" : "caller";
+          const rw = winnerRole === "draw" ? "draw" : (winnerRole === sock.pairRole ? "me" : "peer");
+          this.safeSend(sock.ws, {
+            type: "game", event: "rps_reveal",
+            myPick: game.picks[sock.pairRole],
+            peerPick: game.picks[opp],
+            roundWinner: rw,
+            timeout: true,
+            scores: this.gameScoresFor(game, sock.pairRole),
+            round: game.round,
+            nextRoundMs: 2800
+          });
+        };
+        sendRpsTimeout(caller);
+        sendRpsTimeout(callee);
+        this.scheduleNextRound(game, caller, callee);
+      }
+    }, 10_000);
+  }
+
+  scheduleNextRound(game, caller, callee) {
+    if (game.nextTimer) clearTimeout(game.nextTimer);
+    game.nextTimer = setTimeout(() => {
+      if (caller.game !== game || callee.game !== game || this.pairs.get(caller) !== callee || game.status !== "round_over") return;
+      this.startGameRound(game, caller, callee, false);
+    }, 2800);
+  }
+
   startGameRound(game, caller, callee, resetScores = false) {
+    this.clearGameTimers(game);
     if (resetScores) {
       game.scores = { caller: 0, callee: 0, draws: 0 };
       game.round = 1;
@@ -1199,22 +1269,26 @@ export class ChatMatchmaker {
           mySymbol: sock.pairRole === "caller" ? "X" : "O",
           peerSymbol: opp === "caller" ? "X" : "O",
           scores: this.gameScoresFor(game, sock.pairRole),
-          round: game.round
+          round: game.round,
+          turnMs: 10000
         });
       };
       sendXo(caller);
       sendXo(callee);
+      this.scheduleTurnTimer(game, caller, callee);
     } else if (game.type === "rps") {
       game.picks = { caller: null, callee: null };
       const sendRps = (sock) => {
         this.safeSend(sock.ws, {
           type: "game", event: "started", gameType: "rps",
-          round: game.round, maxRounds: 3,
-          scores: this.gameScoresFor(game, sock.pairRole)
+          round: game.round,
+          scores: this.gameScoresFor(game, sock.pairRole),
+          turnMs: 10000
         });
       };
       sendRps(caller);
       sendRps(callee);
+      this.scheduleTurnTimer(game, caller, callee);
     }
   }
 
@@ -1226,7 +1300,7 @@ export class ChatMatchmaker {
     if (action === "invite") {
       const gType = data.gameType === "xo" ? "xo" : (data.gameType === "rps" ? "rps" : "");
       if (!gType) return;
-      if (att.game && (att.game.status === "pending" || att.game.status === "playing")) {
+      if (att.game && (att.game.status === "pending" || att.game.status === "playing" || att.game.status === "round_over")) {
         this.safeSend(att.ws, { type: "sys_warn", text: "يوجد لعبة أو دعوة نشطة بالفعل." });
         return;
       }
@@ -1239,7 +1313,9 @@ export class ChatMatchmaker {
         scores: { caller: 0, callee: 0, draws: 0 },
         board: [],
         turn: "caller",
-        picks: { caller: null, callee: null }
+        picks: { caller: null, callee: null },
+        timer: null,
+        nextTimer: null
       };
       att.game = game;
       peer.game = game;
@@ -1252,6 +1328,7 @@ export class ChatMatchmaker {
     if (!game || peer.game !== game) return;
 
     if (action === "cancel" && game.status === "pending" && att.pairRole === game.inviterRole) {
+      this.clearGameTimers(game);
       att.game = null; peer.game = null;
       this.safeSend(att.ws, { type: "game", event: "invite_declined", by: "me", gameType: game.type });
       this.safeSend(peer.ws, { type: "game", event: "invite_declined", by: "peer", gameType: game.type });
@@ -1259,6 +1336,7 @@ export class ChatMatchmaker {
     }
 
     if (action === "decline" && game.status === "pending" && att.pairRole === game.inviteeRole) {
+      this.clearGameTimers(game);
       att.game = null; peer.game = null;
       this.safeSend(att.ws, { type: "game", event: "invite_declined", by: "me", gameType: game.type });
       this.safeSend(peer.ws, { type: "game", event: "invite_declined", by: "peer", gameType: game.type });
@@ -1271,16 +1349,21 @@ export class ChatMatchmaker {
     }
 
     if (action === "close") {
+      this.clearGameTimers(game);
       const gType = game.type;
+      const roundsPlayed = game.round || 0;
+      const sendClosed = (sock, byMe) => {
+        this.safeSend(sock.ws, {
+          type: "game", event: "closed",
+          by: byMe ? "me" : "peer",
+          gameType: gType,
+          roundsPlayed,
+          scores: this.gameScoresFor(game, sock.pairRole)
+        });
+      };
       att.game = null; peer.game = null;
-      this.safeSend(att.ws, { type: "game", event: "closed", by: "me", gameType: gType });
-      this.safeSend(peer.ws, { type: "game", event: "closed", by: "peer", gameType: gType });
-      return;
-    }
-
-    if (action === "rematch" && (game.status === "round_over" || game.status === "match_over")) {
-      const reset = game.type === "rps" && game.status === "match_over";
-      this.startGameRound(game, caller, callee, reset);
+      sendClosed(att, true);
+      sendClosed(peer, false);
       return;
     }
 
@@ -1294,15 +1377,18 @@ export class ChatMatchmaker {
       const winLine = this.checkXoWin(game.board);
       let winnerRole = null;
       if (winLine) {
+        this.clearGameTimers(game);
         game.status = "round_over";
         winnerRole = att.pairRole;
         game.scores[winnerRole] += 1;
       } else if (!game.board.includes("")) {
+        this.clearGameTimers(game);
         game.status = "round_over";
         winnerRole = "draw";
         game.scores.draws += 1;
       } else {
         game.turn = att.pairRole === "caller" ? "callee" : "caller";
+        this.scheduleTurnTimer(game, caller, callee);
       }
       const sendUpdate = (sock) => {
         const w = !winnerRole ? null : (winnerRole === "draw" ? "draw" : (winnerRole === sock.pairRole ? "me" : "peer"));
@@ -1311,13 +1397,17 @@ export class ChatMatchmaker {
           board: game.board,
           winLine,
           winner: w,
+          timeout: false,
           isMyTurn: game.status === "playing" && game.turn === sock.pairRole,
           scores: this.gameScoresFor(game, sock.pairRole),
-          round: game.round
+          round: game.round,
+          turnMs: winnerRole ? 0 : 10000,
+          nextRoundMs: winnerRole ? 2800 : 0
         });
       };
       sendUpdate(att);
       sendUpdate(peer);
+      if (winnerRole) this.scheduleNextRound(game, caller, callee);
       return;
     }
 
@@ -1333,6 +1423,7 @@ export class ChatMatchmaker {
         return;
       }
 
+      this.clearGameTimers(game);
       const cPick = game.picks.caller;
       const ePick = game.picks.callee;
       let winnerRole = "draw";
@@ -1346,27 +1437,25 @@ export class ChatMatchmaker {
         game.scores.draws += 1;
       }
 
-      let matchWinnerRole = null;
-      if (game.scores.caller >= 2) matchWinnerRole = "caller";
-      else if (game.scores.callee >= 2) matchWinnerRole = "callee";
-      game.status = matchWinnerRole ? "match_over" : "round_over";
+      game.status = "round_over";
 
       const sendReveal = (sock) => {
         const opp = sock.pairRole === "caller" ? "callee" : "caller";
         const rw = winnerRole === "draw" ? "draw" : (winnerRole === sock.pairRole ? "me" : "peer");
-        const mw = !matchWinnerRole ? null : (matchWinnerRole === sock.pairRole ? "me" : "peer");
         this.safeSend(sock.ws, {
           type: "game", event: "rps_reveal",
           myPick: game.picks[sock.pairRole],
           peerPick: game.picks[opp],
           roundWinner: rw,
-          matchWinner: mw,
+          timeout: false,
           scores: this.gameScoresFor(game, sock.pairRole),
-          round: game.round
+          round: game.round,
+          nextRoundMs: 2800
         });
       };
       sendReveal(att);
       sendReveal(peer);
+      this.scheduleNextRound(game, caller, callee);
     }
   }
 
