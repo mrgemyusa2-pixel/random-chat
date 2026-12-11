@@ -118,6 +118,14 @@ select,input,button{width:100%;height:41px;border-radius:11px;border:1px solid r
 
 <div class="card">
   <div class="row" style="margin-bottom:10px">
+    <h1 style="margin:0">المحظورون حالياً (<span id="bans-cnt">0</span>)</h1>
+    <button id="btn-ref-bans" style="width:auto;height:32px;padding:0 12px;font-size:12px">تحديث الحظر</button>
+  </div>
+  <div id="bans-list" style="font-size:12px;color:#94a3b8">جاري التحميل...</div>
+</div>
+
+<div class="card">
+  <div class="row" style="margin-bottom:10px">
     <h1 style="margin:0">إدارة المشتركين والأكواد</h1>
     <button id="btn-ref" style="width:auto;height:32px;padding:0 12px;font-size:12px">تحديث</button>
   </div>
@@ -181,6 +189,7 @@ function render(){
         '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',-7)">-7 أيام</button>'+
         '<button onclick="askDays(\\''+it.code+'\\')">المدة</button>'+
         '<button onclick="editCust(\\''+it.code+'\\')">العميل</button>'+
+        '<button onclick="upd(\\''+it.code+'\\',\\'unbind\\',0)">فك الجهاز</button>'+
         '<button class="btn-warn" onclick="upd(\\''+it.code+'\\',\\'revoke\\',0)">إلغاء</button>'+
         '<button class="btn-del" onclick="upd(\\''+it.code+'\\',\\'delete\\',0)">حذف</button>'+
       '</div></div>';
@@ -190,6 +199,7 @@ function render(){
 async function upd(code,action,days,extra){
   if(action==="revoke" && !confirm("إلغاء الكود "+code+" فوراً؟")) return;
   if(action==="delete" && !confirm("حذف الكود "+code+" نهائياً؟")) return;
+  if(action==="unbind" && !confirm("فك ارتباط الكود "+code+" عن الجهاز الحالي؟")) return;
   await fetch(BASE+"/admin/update?key="+KEY,{
     method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify(Object.assign({code,action,days},extra||{}))
@@ -239,6 +249,26 @@ document.getElementById("go-unban").onclick=async()=>{
   out.textContent=d.code?d.code:"خطأ";
 };
 
+async function loadBans(){
+  const r=await fetch(BASE+"/admin/bans?key="+KEY);
+  const d=await r.json();
+  const bans=d.bans||[];
+  document.getElementById("bans-cnt").textContent=bans.length;
+  const el=document.getElementById("bans-list");
+  if(!bans.length){ el.innerHTML="<div style='color:#94a3b8;text-align:center;padding:10px'>لا يوجد محظورون حالياً</div>"; return; }
+  el.innerHTML=bans.map(b=>{
+    const rem=b.banUntil===-1?"حظر دائم":fmtRem(b.banUntil-Date.now());
+    return '<div class="item"><div class="row"><span class="code">'+b.banId+'</span><span class="badge b-dead">مستوى '+(b.level||1)+' • '+rem+'</span></div>'+
+      '<div class="meta">السبب: '+(b.reason||"-")+'</div>'+
+      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(\\''+b.banId+'\\')">فك الحظر الآن</button></div></div>';
+  }).join("");
+}
+async function unbanDirect(banId){
+  if(!confirm("فك الحظر عن "+banId+" فوراً؟")) return;
+  await fetch(BASE+"/admin/unban-direct?key="+KEY,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({banId})});
+  loadBans();
+}
+document.getElementById("btn-ref-bans").onclick=loadBans;
 document.getElementById("btn-ref").onclick=loadList;
 document.getElementById("q").oninput=render;
 document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>{
@@ -246,6 +276,7 @@ document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>{
   t.classList.add("active"); curFilter=t.dataset.f; render();
 });
 loadList();
+loadBans();
 </script></body></html>`;
 }
 
@@ -313,6 +344,7 @@ export class ChatMatchmaker {
         break;
       }
     }
+    // Cross-link ban to all current identifiers so changing IP or clearing data can't bypass
     if (activeBan) {
       for (const k of keys) {
         await this.ctx.storage.put(k, activeBan);
@@ -335,6 +367,7 @@ export class ChatMatchmaker {
       reason: ""
     };
 
+    // Decay old reports > 24h for fairness
     rec.reports = (rec.reports || []).filter(r => now - r.ts < REPORT_WINDOW_MS);
 
     if (severe || !rec.reports.some(r => r.by === reporterKey)) {
@@ -385,7 +418,10 @@ export class ChatMatchmaker {
     if (!rec) return { active: false, tier: "free", expiresAt: 0, error: "الكود غير صحيح" };
     if (rec.revoked) return { active: false, tier: "free", expiresAt: 0, error: "تم إلغاء هذا الاشتراك" };
     if (rec.expiresAt <= Date.now()) return { active: false, tier: "free", expiresAt: 0, error: "انتهت صلاحية الكود" };
-    if (deviceId && rec.deviceId !== deviceId) {
+    if (rec.deviceId && deviceId && rec.deviceId !== deviceId) {
+      return { active: false, tier: "free", expiresAt: 0, error: "هذا الكود مفعل على جهاز آخر بالفعل" };
+    }
+    if (!rec.deviceId && deviceId) {
       rec.deviceId = deviceId;
       await this.ctx.storage.put("vip_" + cleanCode, rec);
     }
@@ -424,7 +460,7 @@ export class ChatMatchmaker {
     let grantedReward = "";
     if (ref.count >= 5 && !ref.rewardCode) {
       const code = genCode("SODFA");
-      const expiresAt = Date.now() + 24 * 3600_000;
+      const expiresAt = Date.now() + 24 * 3600_000; // 24 hours reward
       await this.ctx.storage.put("vip_" + code, { tier: "vip", expiresAt, deviceId: ref.ownerDev, createdAt: Date.now(), customerName: "مكافأة السفير" });
       ref.rewardCode = code;
       grantedReward = code;
@@ -433,6 +469,7 @@ export class ChatMatchmaker {
     await this.ctx.storage.put("claimed_" + cleanDev, cleanRef);
     return { ok: true, msg: "تم تسجيل الدعوة بنجاح! شكراً لك", ownerDev: ref.ownerDev, count: ref.count, rewardCode: grantedReward };
   }
+
   async fetch(request) {
     const url = new URL(request.url);
 
@@ -460,6 +497,43 @@ export class ChatMatchmaker {
       const code = genCode("UNBAN");
       await this.ctx.storage.put("unban_" + code, { used: false, createdAt: Date.now() });
       return new Response(JSON.stringify({ code }), { headers: { "Content-Type": "application/json" } });
+    }
+
+    if (url.pathname === "/admin/bans") {
+      const now = Date.now();
+      const map = await this.ctx.storage.list({ prefix: "pen_" });
+      const byId = new Map();
+      for (const [, rec] of map.entries()) {
+        if (!rec || !rec.banId) continue;
+        if (rec.banUntil !== -1 && rec.banUntil <= now) continue;
+        if (!byId.has(rec.banId)) byId.set(rec.banId, rec);
+      }
+      const bans = Array.from(byId.values()).sort((a, b) => (b.banUntil === -1 ? Infinity : b.banUntil) - (a.banUntil === -1 ? Infinity : a.banUntil));
+      return new Response(JSON.stringify({ bans }), { headers: { "Content-Type": "application/json" } });
+    }
+
+    if (url.pathname === "/admin/unban-direct" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        const banId = String(body.banId || "").trim().toUpperCase();
+        if (!banId) return new Response(JSON.stringify({ error: "missing_banId" }), { status: 400 });
+        const map = await this.ctx.storage.list({ prefix: "pen_" });
+        const delKeys = [];
+        for (const [k, rec] of map.entries()) {
+          if (rec && rec.banId === banId) delKeys.push(k);
+        }
+        for (const k of delKeys) await this.ctx.storage.delete(k);
+        for (const s of this.sockets) {
+          if (s.banId === banId) {
+            s.banId = "";
+            this.safeSend(s.ws, { type: "unban_result", ok: true, msg: "تم فك الحظر عنك من الإدارة" });
+          }
+        }
+        this.broadcastOnline();
+        return new Response(JSON.stringify({ ok: true, removed: delKeys.length }), { headers: { "Content-Type": "application/json" } });
+      } catch (e) {
+        return new Response(JSON.stringify({ error: "bad_request" }), { status: 400 });
+      }
     }
 
     if (url.pathname === "/admin/list") {
@@ -521,16 +595,20 @@ export class ChatMatchmaker {
         } else if (body.action === "set_customer") {
           rec.customerName = String(body.customerName || "").slice(0, 60);
           rec.customerPhone = String(body.customerPhone || "").slice(0, 30);
+        } else if (body.action === "unbind") {
+          rec.deviceId = "";
         }
         await this.ctx.storage.put(key, rec);
 
-        const active = !rec.revoked && rec.expiresAt > now;
+        const active = !rec.revoked && rec.expiresAt > now && body.action !== "unbind";
         for (const s of this.sockets) {
           if (s.vipCode === cleanCode) {
             s.tier = active ? rec.tier : "free";
+            if (!active) s.vipCode = "";
             this.safeSend(s.ws, {
-              type: "vip_status", active, tier: s.tier, expiresAt: rec.expiresAt,
-              code: active ? cleanCode : "", error: active ? "" : "تم تحديث أو إلغاء اشتراكك من الإدارة"
+              type: "vip_status", active, tier: s.tier, expiresAt: active ? rec.expiresAt : 0,
+              code: active ? cleanCode : "",
+              error: body.action === "unbind" ? "تم فك ربط الجهاز عن هذا الاشتراك من الإدارة" : (active ? "" : "تم تحديث أو إلغاء اشتراكك من الإدارة")
             });
           }
         }
@@ -560,7 +638,8 @@ export class ChatMatchmaker {
       tier: "free", vipCode: "", deviceId: rawDid,
       myGender: "any", hobbies: [], filterCountry: "any", filterGender: "any",
       waitingSince: 0, pairStartedAt: 0, pairMsgs: 0,
-      genderFlagged: await this.isGenderFlagged(ipHash), msgTimes: []
+      genderFlagged: await this.isGenderFlagged(ipHash), msgTimes: [],
+      banId: ban ? ban.banId : "", lastMsgText: "", dupCount: 0
     };
     this.sockets.add(att);
 
@@ -585,12 +664,31 @@ export class ChatMatchmaker {
         await this.ctx.storage.put("unban_" + uCode, uRec);
         await this.clearBanFor(att);
         ban = null;
+        att.banId = "";
         server.send(JSON.stringify({ type: "unban_result", ok: true, msg: "تم فك الحظر بنجاح! يرجى الالتزام بقواعد التطبيق" }));
         this.broadcastOnline();
         return;
       }
 
+      if (ban && ban.banUntil !== -1 && ban.banUntil <= Date.now()) {
+        await this.clearBanFor(att);
+        ban = null;
+        att.banId = "";
+      }
+      if (data.type === "retry_ban_check") {
+        ban = await this.getPenaltyRecord(att.ipHash, att.devHash, att.fpHash);
+        if (!ban) {
+          att.banId = "";
+          server.send(JSON.stringify({ type: "unban_result", ok: true, msg: "انتهت مدة التقييد، أهلاً بك مجدداً" }));
+          this.broadcastOnline();
+        } else {
+          att.banId = ban.banId;
+          server.send(JSON.stringify({ type: "banned", until: ban.banUntil, level: ban.level, banId: ban.banId, reason: ban.reason || "مخالفة معايير المجتمع" }));
+        }
+        return;
+      }
       if (ban) {
+        att.banId = ban.banId;
         server.send(JSON.stringify({ type: "banned", until: ban.banUntil, level: ban.level, banId: ban.banId, reason: ban.reason || "مخالفة معايير المجتمع" }));
         return;
       }
@@ -648,6 +746,29 @@ export class ChatMatchmaker {
         return;
       }
 
+      if (data.type === "block_user") {
+        const peer = this.pairs.get(att);
+        if (peer && att.ipHash !== peer.ipHash) {
+          const pairKey = [att.ipHash, peer.ipHash].sort().join(":");
+          this.cooldowns.set(pairKey, Date.now() + 24 * 3600_000);
+        }
+        this.leaveCurrentPair(att, true);
+        return;
+      }
+
+      if (data.type === "client_violation") {
+        const kind = data.kind === "link" ? "link" : "profanity";
+        const reason = kind === "link" ? "إرسال روابط مخالفة" : "ألفاظ مسيئة";
+        const b = await this.applyStrike(att, "sys_" + kind, reason, true);
+        if (b) {
+          att.banId = b.banId;
+          server.send(JSON.stringify({ type: "banned", until: b.banUntil, level: b.level, banId: b.banId, reason: b.reason }));
+          this.leaveCurrentPair(att, true);
+          server.close(1008, "Banned");
+        }
+        return;
+      }
+
       if (data.type === "report" || data.type === "report_gender") {
         const peer = this.pairs.get(att);
         if (peer) {
@@ -655,10 +776,12 @@ export class ChatMatchmaker {
             await this.applyGenderMismatch(peer.ipHash, att.ipHash);
             peer.genderFlagged = await this.isGenderFlagged(peer.ipHash);
           } else {
-            const interacted = (Date.now() - (peer.pairStartedAt || 0) >= 5000) || (peer.pairMsgs > 0) || (att.pairMsgs > 0);
+            // Fairness: only count report if chat lasted >= 5s or at least 1 message was exchanged (including P2P)
+            const interacted = (Date.now() - (peer.pairStartedAt || 0) >= 5000) || (peer.pairMsgs > 0) || (att.pairMsgs > 0) || (Number(data.msgCount) > 0);
             if (interacted) {
               const banned = await this.applyStrike(peer, att.ipHash, String(data.reason || "بلاغ من مستخدم").slice(0, 50), false);
               if (banned) {
+                peer.banId = banned.banId;
                 this.safeSend(peer.ws, { type: "banned", until: banned.banUntil, level: banned.level, banId: banned.banId, reason: banned.reason });
                 peer.ws.close(1008, "Banned");
               }
@@ -688,6 +811,12 @@ export class ChatMatchmaker {
 
         const clean = data.text.trim().slice(0, 1000);
         if (!clean) return;
+        const normMsg = clean.toLowerCase();
+        if (normMsg === att.lastMsgText) { att.dupCount += 1; } else { att.lastMsgText = normMsg; att.dupCount = 1; }
+        if (att.dupCount >= 2) {
+          this.safeSend(att.ws, { type: "sys_warn", text: "يرجى عدم تكرار نفس الرسالة." });
+          return;
+        }
         if (LINK_RE.test(clean)) {
           this.safeSend(att.ws, { type: "sys_warn", text: "غير مسموح بإرسال الروابط للحماية." });
           const b = await this.applyStrike(att, "sys_link", "إرسال روابط مخالفة", true);
