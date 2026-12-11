@@ -249,13 +249,13 @@ function render(){
       '<div class="row"><span class="code">'+it.code+'</span><div><span class="badge '+TCLS[it.tier]+'">'+TNAME[it.tier]+'</span> <span class="badge '+stCls+'">'+stTxt+'</span></div></div>'+
       '<div class="meta">'+cust+'المتبقي: <b>'+fmtRem(it.remainingMs)+'</b>'+(it.deviceId?' • جهاز: '+it.deviceId.slice(0,12)+'...':' • غير مربوط بجهاز')+'</div>'+
       '<div class="acts">'+
-        '<button onclick="upd(\''+it.code+'\',\'add_days\',7)">+7 أيام</button>'+
-        '<button onclick="upd(\''+it.code+'\',\'add_days\',-7)">-7 أيام</button>'+
-        '<button onclick="askDays(\''+it.code+'\')">المدة</button>'+
-        '<button onclick="editCust(\''+it.code+'\')">العميل</button>'+
-        '<button onclick="upd(\''+it.code+'\',\'unbind\',0)">فك الجهاز</button>'+
-        '<button class="btn-warn" onclick="upd(\''+it.code+'\',\'revoke\',0)">إلغاء</button>'+
-        '<button class="btn-del" onclick="upd(\''+it.code+'\',\'delete\',0)">حذف</button>'+
+        '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',7)">+7 أيام</button>'+
+        '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',-7)">-7 أيام</button>'+
+        '<button onclick="askDays(\\''+it.code+'\\')">المدة</button>'+
+        '<button onclick="editCust(\\''+it.code+'\\')">العميل</button>'+
+        '<button onclick="upd(\\''+it.code+'\\',\\'unbind\\',0)">فك الجهاز</button>'+
+        '<button class="btn-warn" onclick="upd(\\''+it.code+'\\',\\'revoke\\',0)">إلغاء</button>'+
+        '<button class="btn-del" onclick="upd(\\''+it.code+'\\',\\'delete\\',0)">حذف</button>'+
       '</div></div>';
   }).join("");
 }
@@ -324,7 +324,7 @@ async function loadBans(){
     const rem=b.banUntil===-1?"حظر دائم":fmtRem(b.banUntil-Date.now());
     return '<div class="item"><div class="row"><span class="code">'+b.banId+'</span><span class="badge b-dead">مستوى '+(b.level||1)+' • '+rem+'</span></div>'+
       '<div class="meta">السبب: '+(b.reason||"-")+'</div>'+
-      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(\''+b.banId+'\')">فك الحظر الآن</button></div></div>';
+      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(\\''+b.banId+'\\')">فك الحظر الآن</button></div></div>';
   }).join("");
 }
 async function unbanDirect(banId){
@@ -343,6 +343,58 @@ document.getElementById("btn-logout").onclick=async()=>{ await fetch(BASE+"/admi
 loadList();
 loadBans();
 </script></body></html>`;
+}
+
+function downloadHtml() {
+  const apkUrl = "https://github.com/mrgemyusa2-pixel/random-chat-app/releases/latest/download/sodfa.apk";
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>تحميل تطبيق صدفة | SODFA APK</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:radial-gradient(circle at 20% 10%,rgba(124,58,237,.25),transparent 45%),radial-gradient(circle at 85% 20%,rgba(236,72,153,.18),transparent 42%),#06070d;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;min-height:100vh;padding:20px 16px;display:flex;align-items:center;justify-content:center}
+.wrap{width:100%;max-width:440px;display:flex;flex-direction:column;gap:14px}
+.card{background:rgba(16,19,36,.82);border:1px solid rgba(255,255,255,.12);border-radius:22px;padding:20px;backdrop-filter:blur(14px)}
+.hero{text-align:center;border-color:rgba(124,58,237,.35);background:linear-gradient(160deg,rgba(124,58,237,.18),rgba(37,99,235,.12),rgba(236,72,153,.08))}
+.logo{width:64px;height:64px;margin:0 auto 12px;border-radius:18px;background:linear-gradient(135deg,#2563eb,#7c3aed,#ec4899);display:flex;align-items:center;justify-content:center;box-shadow:0 0 28px rgba(236,72,153,.35)}
+h1{font-size:24px;font-weight:900;margin-bottom:6px}
+.sub{font-size:13.5px;color:#94a3b8;line-height:1.65;margin-bottom:14px}
+.pill{display:inline-block;font-size:11px;font-weight:800;padding:4px 12px;border-radius:999px;background:rgba(56,189,248,.14);color:#38bdf8;border:1px solid rgba(56,189,248,.3);margin-bottom:12px}
+.btn-dl{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:54px;border-radius:16px;background:linear-gradient(135deg,#2563eb,#7c3aed,#ec4899);color:#fff;font-size:16.5px;font-weight:900;text-decoration:none;box-shadow:0 10px 26px rgba(124,58,237,.38)}
+.btn-wa{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:44px;border-radius:13px;background:linear-gradient(135deg,#16a34a,#22c55e);color:#fff;font-size:13.5px;font-weight:800;text-decoration:none;margin-top:10px}
+.note{font-size:11.5px;color:#94a3b8;margin-top:10px}
+h2{font-size:15px;font-weight:900;margin-bottom:10px}
+.list{list-style:none;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#cbd5e1;line-height:1.6}
+.steps{display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:#94a3b8;line-height:1.6}
+.steps b{color:#f8fafc}
+</style></head><body>
+<div class="wrap">
+  <div class="card hero">
+    <div class="logo"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+    <span class="pill">تطبيق أندرويد • مجاني • بدون تسجيل</span>
+    <h1>تطبيق صدفة | SODFA</h1>
+    <p class="sub">دردشة نصية عشوائية فورية مع أشخاص من بلدك أو حول العالم بدون حسابات، بدون رقم هاتف، وبخصوصية كاملة.</p>
+    <a class="btn-dl" href="${apkUrl}">⬇ تحميل التطبيق الآن (APK)</a>
+    <div class="note">إصدار أندرويد الرسمي • تحميل مباشر وآمن</div>
+  </div>
+  <div class="card">
+    <h2>مميزات التطبيق</h2>
+    <ul class="list">
+      <li>⚡ دخول فوري بضغطة واحدة بدون تسجيل أو إيميل</li>
+      <li>🔒 لا يتم حفظ أي رسائل؛ بمجرد انتهاء الجلسة تختفي تماماً</li>
+      <li>⭐ باقات VIP للمطابقة بالهوايات أو البلد أو الجنس</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h2>طريقة التثبيت في 3 خطوات</h2>
+    <div class="steps">
+      <div><b>1.</b> اضغط على زر <b>تحميل التطبيق الآن (APK)</b> بالأعلى.</div>
+      <div><b>2.</b> بعد انتهاء التحميل افتح الملف من شريط الإشعارات.</div>
+      <div><b>3.</b> إذا طلب الهاتف الإذن، فعّل خيار <b>السماح من هذا المصدر</b> ثم اضغط تثبيت.</div>
+    </div>
+    <a class="btn-wa" href="https://wa.me/201043259575" target="_blank" rel="noopener noreferrer">💬 مساعدة أو دعم عبر واتساب</a>
+  </div>
+</div></body></html>`;
 }
 
 export default {
@@ -405,6 +457,9 @@ export default {
     }
 
     if (request.headers.get("Upgrade") !== "websocket") {
+      if (url.pathname === "/" || url.pathname === "/download") {
+        return new Response(downloadHtml(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+      }
       return new Response("Sodfa Server OK", { status: 200 });
     }
 
@@ -550,6 +605,7 @@ export class ChatMatchmaker {
     const info = await this.ctx.storage.get("ref_" + refCode);
     return { refCode, count: info ? info.count : 0, rewardCode: info ? info.rewardCode : "" };
   }
+
   async claimRef(refCode, claimerDev, claimerIpHash) {
     if (!refCode || !claimerDev) return { ok: false, msg: "كود غير صالح" };
     const cleanRef = String(refCode).trim().toUpperCase();
