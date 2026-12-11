@@ -1,5 +1,70 @@
 const APP_KEY = "sodfa_app_2026_cf_shield";
-const ADMIN_KEY = "sodfa_admin_2026_secret";
+const ADMIN_FAILS = new Map();
+
+async function hmacHex(secret, msg) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(msg));
+  return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function signAdminToken(secret) {
+  const exp = Date.now() + 12 * 3600_000;
+  const sig = await hmacHex(secret, String(exp));
+  return `${exp}.${sig}`;
+}
+
+async function verifyAdminCookie(secret, cookieHdr) {
+  if (!secret || !cookieHdr) return false;
+  const m = cookieHdr.match(/(?:^|;\s*)sodfa_adm=([^;]+)/);
+  if (!m) return false;
+  const parts = m[1].split(".");
+  if (parts.length !== 2) return false;
+  const exp = Number(parts[0]);
+  if (!exp || exp <= Date.now()) return false;
+  const expected = await hmacHex(secret, String(exp));
+  if (expected.length !== parts[1].length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ parts[1].charCodeAt(i);
+  return diff === 0;
+}
+
+function adminLoginHtml() {
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>تسجيل دخول الإدارة - صدفة</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#06070d;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}
+.box{background:#121528;border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:22px;width:100%;max-width:360px;text-align:center}
+h1{font-size:18px;margin-bottom:8px}
+p{font-size:12.5px;color:#94a3b8;margin-bottom:14px;line-height:1.6}
+input,button{width:100%;height:44px;border-radius:12px;border:1px solid rgba(255,255,255,.15);background:#1b203b;color:#fff;font-size:14px;padding:0 12px;font-family:inherit}
+button{background:linear-gradient(135deg,#2563eb,#7c3aed,#ec4899);border:none;font-weight:800;margin-top:12px;cursor:pointer}
+.err{margin-top:10px;color:#f87171;font-size:12.5px;min-height:18px}
+</style></head><body>
+<div class="box">
+  <h1>لوحة إدارة صدفة 🔒</h1>
+  <p>أدخل كلمة مرور الإدارة للمتابعة</p>
+  <form id="f">
+    <input id="pw" type="password" placeholder="كلمة المرور..." autocomplete="current-password" required/>
+    <button type="submit">دخول</button>
+  </form>
+  <div class="err" id="err"></div>
+</div>
+<script>
+document.getElementById("f").onsubmit=async(e)=>{
+  e.preventDefault();
+  const pw=document.getElementById("pw").value;
+  const err=document.getElementById("err");
+  err.textContent="";
+  const r=await fetch("/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw})});
+  if(r.ok){ location.reload(); return; }
+  const d=await r.json().catch(()=>({}));
+  err.textContent=d.error||"كلمة المرور غير صحيحة";
+};
+</script></body></html>`;
+}
 
 const ARAB_COUNTRIES = new Set([
   "EG","SA","AE","KW","QA","BH","OM","JO","PS","LB","SY","IQ",
@@ -37,7 +102,7 @@ function genCode(prefix) {
   return s;
 }
 
-function adminHtml(origin, key) {
+function adminHtml(origin) {
   return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <title>إدارة صدفة VIP وفك الحظر</title>
@@ -73,7 +138,7 @@ select,input,button{width:100%;height:41px;border-radius:11px;border:1px solid r
 .btn-del{background:rgba(239,68,68,.22);border-color:rgba(239,68,68,.45);color:#f87171}
 </style></head><body>
 <div class="card">
-  <h1>إحصائيات الاشتراكات</h1>
+  <div class="row" style="margin-bottom:10px"><h1 style="margin:0">إحصائيات الاشتراكات</h1><button id="btn-logout" style="width:auto;height:32px;padding:0 12px;font-size:12px;background:rgba(239,68,68,.2);border-color:rgba(239,68,68,.4);color:#f87171">خروج</button></div>
   <div class="stats">
     <div class="stat"><b id="st-active">0</b><span>مشتركين مفعلين الآن</span></div>
     <div class="stat"><b id="st-unused">0</b><span>أكواد جاهزة لم تُستخدم</span></div>
@@ -141,7 +206,6 @@ select,input,button{width:100%;height:41px;border-radius:11px;border:1px solid r
 
 <script>
 const BASE="${origin}";
-const KEY="${encodeURIComponent(key)}";
 let allItems=[], curFilter="all";
 const TNAME={vip:"⭐ VIP",plus:"💎 Plus",premium:"👑 Premium"};
 const TCLS={vip:"b-vip",plus:"b-plus",premium:"b-premium"};
@@ -153,7 +217,7 @@ function fmtRem(ms){
 }
 
 async function loadList(){
-  const r=await fetch(BASE+"/admin/list?key="+KEY);
+  const r=await fetch(BASE+"/admin/list");
   const d=await r.json();
   allItems=d.items||[];
   document.getElementById("st-active").textContent=d.stats.totalActive;
@@ -200,7 +264,7 @@ async function upd(code,action,days,extra){
   if(action==="revoke" && !confirm("إلغاء الكود "+code+" فوراً؟")) return;
   if(action==="delete" && !confirm("حذف الكود "+code+" نهائياً؟")) return;
   if(action==="unbind" && !confirm("فك ارتباط الكود "+code+" عن الجهاز الحالي؟")) return;
-  await fetch(BASE+"/admin/update?key="+KEY,{
+  await fetch(BASE+"/admin/update",{
     method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify(Object.assign({code,action,days},extra||{}))
   });
@@ -228,7 +292,7 @@ document.getElementById("go").onclick=async()=>{
   const days=Number(document.getElementById("days").value);
   const customerName=document.getElementById("cname").value.trim();
   const customerPhone=document.getElementById("cphone").value.trim();
-  const r=await fetch(BASE+"/admin/create?key="+KEY,{
+  const r=await fetch(BASE+"/admin/create",{
     method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({tier,days,customerName,customerPhone})
   });
@@ -242,7 +306,7 @@ document.getElementById("go").onclick=async()=>{
 };
 
 document.getElementById("go-unban").onclick=async()=>{
-  const r=await fetch(BASE+"/admin/unban-code?key="+KEY,{method:"POST"});
+  const r=await fetch(BASE+"/admin/unban-code",{method:"POST"});
   const d=await r.json();
   const out=document.getElementById("out-unban");
   out.style.display="block";
@@ -250,7 +314,7 @@ document.getElementById("go-unban").onclick=async()=>{
 };
 
 async function loadBans(){
-  const r=await fetch(BASE+"/admin/bans?key="+KEY);
+  const r=await fetch(BASE+"/admin/bans");
   const d=await r.json();
   const bans=d.bans||[];
   document.getElementById("bans-cnt").textContent=bans.length;
@@ -265,7 +329,7 @@ async function loadBans(){
 }
 async function unbanDirect(banId){
   if(!confirm("فك الحظر عن "+banId+" فوراً؟")) return;
-  await fetch(BASE+"/admin/unban-direct?key="+KEY,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({banId})});
+  await fetch(BASE+"/admin/unban-direct",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({banId})});
   loadBans();
 }
 document.getElementById("btn-ref-bans").onclick=loadBans;
@@ -275,6 +339,7 @@ document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>{
   document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));
   t.classList.add("active"); curFilter=t.dataset.f; render();
 });
+document.getElementById("btn-logout").onclick=async()=>{ await fetch(BASE+"/admin/logout",{method:"POST"}); location.reload(); };
 loadList();
 loadBans();
 </script></body></html>`;
@@ -285,12 +350,52 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith("/admin")) {
-      const key = url.searchParams.get("key");
-      if (!key || key !== ADMIN_KEY) {
-        return new Response("Forbidden", { status: 403 });
+      const adminSecret = env.ADMIN_KEY;
+      if (!adminSecret) {
+        return new Response("ADMIN_KEY is not configured in Cloudflare Secrets.", { status: 503 });
+      }
+      if (url.pathname === "/admin/login" && request.method === "POST") {
+        const ip = request.headers.get("CF-Connecting-IP") || "0.0.0.0";
+        const now = Date.now();
+        const rec = ADMIN_FAILS.get(ip) || { count: 0, lockedUntil: 0 };
+        if (rec.lockedUntil > now) {
+          return new Response(JSON.stringify({ error: "محاولات كثيرة خاطئة، انتظر 15 دقيقة" }), { status: 429, headers: { "Content-Type": "application/json" } });
+        }
+        try {
+          const body = await request.json();
+          if (typeof body.password === "string" && body.password === adminSecret) {
+            ADMIN_FAILS.delete(ip);
+            const tok = await signAdminToken(adminSecret);
+            return new Response(JSON.stringify({ ok: true }), {
+              headers: {
+                "Content-Type": "application/json",
+                "Set-Cookie": `sodfa_adm=${tok}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`
+              }
+            });
+          }
+        } catch {}
+        rec.count += 1;
+        if (rec.count >= 5) { rec.lockedUntil = now + 15 * 60_000; rec.count = 0; }
+        ADMIN_FAILS.set(ip, rec);
+        return new Response(JSON.stringify({ error: "كلمة المرور غير صحيحة" }), { status: 403, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.pathname === "/admin/logout" && request.method === "POST") {
+        return new Response(JSON.stringify({ ok: true }), {
+          headers: {
+            "Content-Type": "application/json",
+            "Set-Cookie": "sodfa_adm=; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+          }
+        });
+      }
+      const authed = await verifyAdminCookie(adminSecret, request.headers.get("Cookie"));
+      if (!authed) {
+        if (url.pathname === "/admin") {
+          return new Response(adminLoginHtml(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+        }
+        return new Response("Unauthorized", { status: 401 });
       }
       if (url.pathname === "/admin") {
-        return new Response(adminHtml(url.origin, key), {
+        return new Response(adminHtml(url.origin), {
           headers: { "Content-Type": "text/html; charset=utf-8" }
         });
       }
