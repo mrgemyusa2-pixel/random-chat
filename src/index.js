@@ -249,13 +249,13 @@ function render(){
       '<div class="row"><span class="code">'+it.code+'</span><div><span class="badge '+TCLS[it.tier]+'">'+TNAME[it.tier]+'</span> <span class="badge '+stCls+'">'+stTxt+'</span></div></div>'+
       '<div class="meta">'+cust+'المتبقي: <b>'+fmtRem(it.remainingMs)+'</b>'+(it.deviceId?' • جهاز: '+it.deviceId.slice(0,12)+'...':' • غير مربوط بجهاز')+'</div>'+
       '<div class="acts">'+
-        '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',7)">+7 أيام</button>'+
-        '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',-7)">-7 أيام</button>'+
-        '<button onclick="askDays(\\''+it.code+'\\')">المدة</button>'+
-        '<button onclick="editCust(\\''+it.code+'\\')">العميل</button>'+
-        '<button onclick="upd(\\''+it.code+'\\',\\'unbind\\',0)">فك الجهاز</button>'+
-        '<button class="btn-warn" onclick="upd(\\''+it.code+'\\',\\'revoke\\',0)">إلغاء</button>'+
-        '<button class="btn-del" onclick="upd(\\''+it.code+'\\',\\'delete\\',0)">حذف</button>'+
+        '<button onclick="upd(\''+it.code+'\',\'add_days\',7)">+7 أيام</button>'+
+        '<button onclick="upd(\''+it.code+'\',\'add_days\',-7)">-7 أيام</button>'+
+        '<button onclick="askDays(\''+it.code+'\')">المدة</button>'+
+        '<button onclick="editCust(\''+it.code+'\')">العميل</button>'+
+        '<button onclick="upd(\''+it.code+'\',\'unbind\',0)">فك الجهاز</button>'+
+        '<button class="btn-warn" onclick="upd(\''+it.code+'\',\'revoke\',0)">إلغاء</button>'+
+        '<button class="btn-del" onclick="upd(\''+it.code+'\',\'delete\',0)">حذف</button>'+
       '</div></div>';
   }).join("");
 }
@@ -324,7 +324,7 @@ async function loadBans(){
     const rem=b.banUntil===-1?"حظر دائم":fmtRem(b.banUntil-Date.now());
     return '<div class="item"><div class="row"><span class="code">'+b.banId+'</span><span class="badge b-dead">مستوى '+(b.level||1)+' • '+rem+'</span></div>'+
       '<div class="meta">السبب: '+(b.reason||"-")+'</div>'+
-      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(\\''+b.banId+'\\')">فك الحظر الآن</button></div></div>';
+      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(\''+b.banId+'\')">فك الحظر الآن</button></div></div>';
   }).join("");
 }
 async function unbanDirect(banId){
@@ -501,7 +501,12 @@ export class ChatMatchmaker {
 
   async applyGenderMismatch(targetIpHash, reporterIpHash) {
     const key = "gm_" + targetIpHash;
+    const now = Date.now();
     const rec = (await this.ctx.storage.get(key)) || { reporters: [], flaggedUntil: 0 };
+    if (rec.flaggedUntil && rec.flaggedUntil <= now) {
+      rec.reporters = [];
+      rec.flaggedUntil = 0;
+    }
     if (!rec.reporters.includes(reporterIpHash)) {
       rec.reporters.push(reporterIpHash);
       if (rec.reporters.length >= 2) {
@@ -545,7 +550,6 @@ export class ChatMatchmaker {
     const info = await this.ctx.storage.get("ref_" + refCode);
     return { refCode, count: info ? info.count : 0, rewardCode: info ? info.rewardCode : "" };
   }
-
   async claimRef(refCode, claimerDev, claimerIpHash) {
     if (!refCode || !claimerDev) return { ok: false, msg: "كود غير صالح" };
     const cleanRef = String(refCode).trim().toUpperCase();
@@ -757,6 +761,10 @@ export class ChatMatchmaker {
     server.addEventListener("message", async (ev) => {
       let data;
       try { data = JSON.parse(ev.data); } catch { return; }
+      if (data.type === "ping") {
+        server.send(JSON.stringify({ type: "pong" }));
+        return;
+      }
 
       if (data.type === "unban_with_code") {
         const uCode = String(data.code || "").trim().toUpperCase();
