@@ -249,13 +249,13 @@ function render(){
       '<div class="row"><span class="code">'+it.code+'</span><div><span class="badge '+TCLS[it.tier]+'">'+TNAME[it.tier]+'</span> <span class="badge '+stCls+'">'+stTxt+'</span></div></div>'+
       '<div class="meta">'+cust+'المتبقي: <b>'+fmtRem(it.remainingMs)+'</b>'+(it.deviceId?' • جهاز: '+it.deviceId.slice(0,12)+'...':' • غير مربوط بجهاز')+'</div>'+
       '<div class="acts">'+
-        '<button onclick="upd(\''+it.code+'\',\'add_days\',7)">+7 أيام</button>'+
-        '<button onclick="upd(\''+it.code+'\',\'add_days\',-7)">-7 أيام</button>'+
-        '<button onclick="askDays(\''+it.code+'\')">المدة</button>'+
-        '<button onclick="editCust(\''+it.code+'\')">العميل</button>'+
-        '<button onclick="upd(\''+it.code+'\',\'unbind\',0)">فك الجهاز</button>'+
-        '<button class="btn-warn" onclick="upd(\''+it.code+'\',\'revoke\',0)">إلغاء</button>'+
-        '<button class="btn-del" onclick="upd(\''+it.code+'\',\'delete\',0)">حذف</button>'+
+        '<button onclick="upd(&apos;'+it.code+'&apos;,&apos;add_days&apos;,7)">+7 أيام</button>'+
+        '<button onclick="upd(&apos;'+it.code+'&apos;,&apos;add_days&apos;,-7)">-7 أيام</button>'+
+        '<button onclick="askDays(&apos;'+it.code+'&apos;)">المدة</button>'+
+        '<button onclick="editCust(&apos;'+it.code+'&apos;)">العميل</button>'+
+        '<button onclick="upd(&apos;'+it.code+'&apos;,&apos;unbind&apos;,0)">فك الجهاز</button>'+
+        '<button class="btn-warn" onclick="upd(&apos;'+it.code+'&apos;,&apos;revoke&apos;,0)">إلغاء</button>'+
+        '<button class="btn-del" onclick="upd(&apos;'+it.code+'&apos;,&apos;delete&apos;,0)">حذف</button>'+
       '</div></div>';
   }).join("");
 }
@@ -324,7 +324,7 @@ async function loadBans(){
     const rem=b.banUntil===-1?"حظر دائم":fmtRem(b.banUntil-Date.now());
     return '<div class="item"><div class="row"><span class="code">'+b.banId+'</span><span class="badge b-dead">مستوى '+(b.level||1)+' • '+rem+'</span></div>'+
       '<div class="meta">السبب: '+(b.reason||"-")+'</div>'+
-      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(\''+b.banId+'\')">فك الحظر الآن</button></div></div>';
+      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(&apos;'+b.banId+'&apos;)">فك الحظر الآن</button></div></div>';
   }).join("");
 }
 async function unbanDirect(banId){
