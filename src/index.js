@@ -249,13 +249,13 @@ function render(){
       '<div class="row"><span class="code">'+it.code+'</span><div><span class="badge '+TCLS[it.tier]+'">'+TNAME[it.tier]+'</span> <span class="badge '+stCls+'">'+stTxt+'</span></div></div>'+
       '<div class="meta">'+cust+'المتبقي: <b>'+fmtRem(it.remainingMs)+'</b>'+(it.deviceId?' • جهاز: '+it.deviceId.slice(0,12)+'...':' • غير مربوط بجهاز')+'</div>'+
       '<div class="acts">'+
-        '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',7)">+7 أيام</button>'+
-        '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',-7)">-7 أيام</button>'+
-        '<button onclick="askDays(\\''+it.code+'\\')">المدة</button>'+
-        '<button onclick="editCust(\\''+it.code+'\\')">العميل</button>'+
-        '<button onclick="upd(\\''+it.code+'\\',\\'unbind\\',0)">فك الجهاز</button>'+
-        '<button class="btn-warn" onclick="upd(\\''+it.code+'\\',\\'revoke\\',0)">إلغاء</button>'+
-        '<button class="btn-del" onclick="upd(\\''+it.code+'\\',\\'delete\\',0)">حذف</button>'+
+        '<button onclick="upd(\''+it.code+'\',\'add_days\',7)">+7 أيام</button>'+
+        '<button onclick="upd(\''+it.code+'\',\'add_days\',-7)">-7 أيام</button>'+
+        '<button onclick="askDays(\''+it.code+'\')">المدة</button>'+
+        '<button onclick="editCust(\''+it.code+'\')">العميل</button>'+
+        '<button onclick="upd(\''+it.code+'\',\'unbind\',0)">فك الجهاز</button>'+
+        '<button class="btn-warn" onclick="upd(\''+it.code+'\',\'revoke\',0)">إلغاء</button>'+
+        '<button class="btn-del" onclick="upd(\''+it.code+'\',\'delete\',0)">حذف</button>'+
       '</div></div>';
   }).join("");
 }
@@ -324,7 +324,7 @@ async function loadBans(){
     const rem=b.banUntil===-1?"حظر دائم":fmtRem(b.banUntil-Date.now());
     return '<div class="item"><div class="row"><span class="code">'+b.banId+'</span><span class="badge b-dead">مستوى '+(b.level||1)+' • '+rem+'</span></div>'+
       '<div class="meta">السبب: '+(b.reason||"-")+'</div>'+
-      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(\\''+b.banId+'\\')">فك الحظر الآن</button></div></div>';
+      '<div class="acts"><button class="btn-ok" onclick="unbanDirect(\''+b.banId+'\')">فك الحظر الآن</button></div></div>';
   }).join("");
 }
 async function unbanDirect(banId){
@@ -802,7 +802,7 @@ export class ChatMatchmaker {
       ws: server, ipHash, devHash, fpHash, country, region,
       tier: "free", vipCode: "", deviceId: rawDid,
       myGender: "any", hobbies: [], filterCountry: "any", filterGender: "any",
-      waitingSince: 0, pairStartedAt: 0, pairMsgs: 0, pairRole: "", game: null,
+      waitingSince: 0, pairStartedAt: 0, pairMsgs: 0, pairRole: "", game: null, unlocked: null,
       genderFlagged: await this.isGenderFlagged(ipHash), msgTimes: [],
       banId: ban ? ban.banId : "", lastMsgText: "", dupCount: 0
     };
@@ -969,6 +969,63 @@ export class ChatMatchmaker {
         return;
       }
 
+      if (data.type === "unlock_feature") {
+        const feat = data.feature;
+        const reqRank = feat === "img" ? 1 : (feat === "voice" ? 2 : (feat === "call" ? 3 : 99));
+        if ((TIER_RANK[att.tier] || 0) < reqRank) {
+          this.safeSend(att.ws, { type: "sys_warn", text: "هذه الميزة تتطلب باقة VIP أعلى." });
+          return;
+        }
+        if (att.unlocked && !att.unlocked[feat]) {
+          att.unlocked[feat] = true;
+          this.safeSend(att.ws, { type: "feature_unlocked", feature: feat, byTier: att.tier, by: "me" });
+          this.safeSend(peer.ws, { type: "feature_unlocked", feature: feat, byTier: att.tier, by: "peer" });
+        }
+        return;
+      }
+
+      if (data.type === "media_img") {
+        if (!att.unlocked || !att.unlocked.img) {
+          this.safeSend(att.ws, { type: "sys_warn", text: "ميزة الصور غير مفعلة في هذه الجلسة." });
+          return;
+        }
+        if (typeof data.data !== "string" || !data.data.startsWith("data:image/") || data.data.length > 450_000) return;
+        att.pairMsgs += 1;
+        this.safeSend(peer.ws, {
+          type: "media_img",
+          data: data.data,
+          msgId: typeof data.msgId === "string" ? data.msgId.slice(0, 24) : "",
+          replyTo: this.flipReply(data.replyTo)
+        });
+        return;
+      }
+
+      if (data.type === "media_voice") {
+        if (!att.unlocked || !att.unlocked.voice) {
+          this.safeSend(att.ws, { type: "sys_warn", text: "ميزة التسجيلات الصوتية غير مفعلة في هذه الجلسة." });
+          return;
+        }
+        if (typeof data.data !== "string" || !data.data.startsWith("data:audio/") || data.data.length > 550_000) return;
+        att.pairMsgs += 1;
+        this.safeSend(peer.ws, {
+          type: "media_voice",
+          data: data.data,
+          dur: Math.max(0, Math.min(60, Number(data.dur) || 0)),
+          msgId: typeof data.msgId === "string" ? data.msgId.slice(0, 24) : "",
+          replyTo: this.flipReply(data.replyTo)
+        });
+        return;
+      }
+
+      if (data.type === "call_ctrl" || data.type === "call_signal") {
+        if ((!att.unlocked || !att.unlocked.call) && !(data.type === "call_ctrl" && (data.action === "end" || data.action === "reject"))) {
+          this.safeSend(att.ws, { type: "sys_warn", text: "ميزة المكالمات الصوتية غير مفعلة في هذه الجلسة." });
+          return;
+        }
+        this.safeSend(peer.ws, data);
+        return;
+      }
+
       if (data.type === "game") {
         this.handleGame(att, peer, data);
         return;
@@ -1005,7 +1062,12 @@ export class ChatMatchmaker {
           return;
         }
         att.pairMsgs += 1;
-        this.safeSend(peer.ws, { type: "chat", text: clean });
+        this.safeSend(peer.ws, {
+          type: "chat",
+          text: clean,
+          msgId: typeof data.msgId === "string" ? data.msgId.slice(0, 24) : "",
+          replyTo: this.flipReply(data.replyTo)
+        });
       }
     });
 
@@ -1057,6 +1119,8 @@ export class ChatMatchmaker {
     me.pairMsgs = 0; peer.pairMsgs = 0;
     me.pairRole = "caller"; peer.pairRole = "callee";
     me.game = null; peer.game = null;
+    const unlocked = { img: false, voice: false, call: false };
+    me.unlocked = unlocked; peer.unlocked = unlocked;
     this.pairs.set(me, peer);
     this.pairs.set(peer, me);
     if (me.ipHash !== peer.ipHash) {
@@ -1152,10 +1216,12 @@ export class ChatMatchmaker {
     const peer = this.pairs.get(me);
     if (me.game) this.clearGameTimers(me.game);
     me.game = null;
+    me.unlocked = null;
     me.pairRole = "";
     if (!peer) return;
     if (peer.game) this.clearGameTimers(peer.game);
     peer.game = null;
+    peer.unlocked = null;
     peer.pairRole = "";
     this.pairs.delete(me);
     this.pairs.delete(peer);
@@ -1468,6 +1534,15 @@ export class ChatMatchmaker {
     for (const s of this.sockets) {
       if (s.ws.readyState === 1) s.ws.send(msg);
     }
+  }
+
+  flipReply(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const text = typeof raw.text === "string" ? raw.text.trim().slice(0, 100) : "";
+    const id = typeof raw.id === "string" ? raw.id.slice(0, 24) : "";
+    if (!text && !id) return null;
+    const sender = raw.sender === "me" ? "peer" : "me";
+    return { id, text, sender };
   }
 
   safeSend(ws, obj) {
