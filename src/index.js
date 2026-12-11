@@ -8,9 +8,11 @@ const ARAB_COUNTRIES = new Set([
 
 const COOLDOWN_MS = 90_000;
 const VIP_PRIORITY_WINDOW_MS = 6_000;
+const REPORT_WINDOW_MS = 24 * 3600_000;
+const REPORTS_TO_BAN = 4;
 const BAN_DURATIONS = [15 * 60_000, 2 * 3600_000, 24 * 3600_000, -1];
 const BAD_WORDS = ["كسم", "شرموط", "متناك", "خول", "عرص", "زبي", "نيك", "قحب", "منيوك"];
-const LINK_RE = /(https?:\/\/|www\.)/i;
+const LINK_RE = /(https?:\/\/|www\.|t\.me\/|wa\.me\/|bit\.ly\/)/i;
 
 const TIER_RANK = { free: 0, vip: 1, plus: 2, premium: 3 };
 
@@ -38,22 +40,24 @@ function genCode(prefix) {
 function adminHtml(origin, key) {
   return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
-<title>إدارة اشتراكات صدفة VIP</title>
+<title>إدارة صدفة VIP وفك الحظر</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:#06070d;color:#f8fafc;font-family:system-ui,sans-serif;padding:16px;max-width:640px;margin:0 auto}
+body{background:#06070d;color:#f8fafc;font-family:system-ui,sans-serif;padding:16px;max-width:660px;margin:0 auto}
 .card{background:#121528;border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:16px;margin-bottom:14px}
-h1{font-size:18px;margin-bottom:10px}
+h1{font-size:17px;margin-bottom:10px}
 .stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}
 .stat{background:#191d36;border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:10px;text-align:center}
 .stat b{display:block;font-size:20px;color:#38bdf8}
 .stat span{font-size:11.5px;color:#94a3b8}
-label{display:block;font-size:12.5px;color:#94a3b8;margin:8px 0 5px}
-select,input,button{width:100%;height:42px;border-radius:11px;border:1px solid rgba(255,255,255,.15);background:#1b203b;color:#fff;font-size:14px;padding:0 12px;font-family:inherit}
+label{display:block;font-size:12px;color:#94a3b8;margin:8px 0 4px}
+select,input,button{width:100%;height:41px;border-radius:11px;border:1px solid rgba(255,255,255,.15);background:#1b203b;color:#fff;font-size:13.5px;padding:0 12px;font-family:inherit}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .btn-main{background:linear-gradient(135deg,#2563eb,#7c3aed,#ec4899);border:none;font-weight:800;margin-top:12px;cursor:pointer}
-.out{margin-top:12px;padding:12px;border-radius:11px;background:#0b1220;border:1px dashed #38bdf8;text-align:center;font-size:17px;font-weight:900;letter-spacing:1px;display:none;user-select:all}
+.btn-ok{background:linear-gradient(135deg,#059669,#10b981);border:none;font-weight:800;margin-top:10px;cursor:pointer}
+.out{margin-top:12px;padding:12px;border-radius:11px;background:#0b1220;border:1px dashed #38bdf8;text-align:center;font-size:16px;font-weight:900;letter-spacing:1px;display:none;user-select:all}
 .tabs{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
-.tab{flex:1;min-width:70px;height:34px;border-radius:9px;background:#1b203b;border:1px solid rgba(255,255,255,.1);color:#94a3b8;font-size:12px;font-weight:700;cursor:pointer}
+.tab{flex:1;min-width:66px;height:34px;border-radius:9px;background:#1b203b;border:1px solid rgba(255,255,255,.1);color:#94a3b8;font-size:12px;font-weight:700;cursor:pointer}
 .tab.active{background:#2563eb;color:#fff;border-color:transparent}
 .item{background:#171b31;border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:12px;margin-bottom:10px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -61,9 +65,10 @@ select,input,button{width:100%;height:42px;border-radius:11px;border:1px solid r
 .badge{font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px}
 .b-vip{background:rgba(245,158,11,.2);color:#fbbf24}.b-plus{background:rgba(56,189,248,.2);color:#38bdf8}.b-premium{background:rgba(236,72,153,.25);color:#f9a8d4}
 .b-ok{background:rgba(16,185,129,.2);color:#34d399}.b-wait{background:rgba(148,163,184,.2);color:#cbd5e1}.b-dead{background:rgba(239,68,68,.2);color:#f87171}
-.meta{font-size:11.5px;color:#94a3b8;margin:6px 0 8px;line-height:1.5}
+.meta{font-size:11.5px;color:#94a3b8;margin:6px 0 8px;line-height:1.6}
+.cust{color:#e2e8f0;font-weight:700}
 .acts{display:flex;gap:6px;flex-wrap:wrap}
-.acts button{width:auto;flex:1;min-width:62px;height:32px;font-size:11.5px;font-weight:700;cursor:pointer;padding:0 8px}
+.acts button{width:auto;flex:1;min-width:60px;height:32px;font-size:11.5px;font-weight:700;cursor:pointer;padding:0 8px}
 .btn-warn{background:rgba(245,158,11,.18);border-color:rgba(245,158,11,.4);color:#fbbf24}
 .btn-del{background:rgba(239,68,68,.22);border-color:rgba(239,68,68,.45);color:#f87171}
 </style></head><body>
@@ -78,21 +83,37 @@ select,input,button{width:100%;height:42px;border-radius:11px;border:1px solid r
 </div>
 
 <div class="card">
-  <h1>إنشاء كود تفعيل VIP جديد</h1>
-  <label>اختر الباقة</label>
-  <select id="tier">
-    <option value="vip">⭐ VIP العادي (2$ - هوايات + شارة)</option>
-    <option value="plus">💎 VIP Plus (3$ - + اختيار البلد)</option>
-    <option value="premium">👑 VIP Premium (5$ - + اختيار الجنس)</option>
-  </select>
-  <label>المدة</label>
-  <select id="days">
-    <option value="30">شهر واحد (30 يوم)</option>
-    <option value="7">أسبوع واحد (7 أيام)</option>
-    <option value="90">3 شهور (90 يوم)</option>
-  </select>
-  <button class="btn-main" id="go">توليد كود جديد</button>
+  <h1>إنشاء كود VIP جديد (مع بيانات العميل)</h1>
+  <div class="grid2">
+    <div><label>اختر الباقة</label>
+      <select id="tier">
+        <option value="vip">⭐ VIP العادي (2$)</option>
+        <option value="plus">💎 VIP Plus (3$)</option>
+        <option value="premium">👑 VIP Premium (5$)</option>
+      </select>
+    </div>
+    <div><label>المدة</label>
+      <select id="days">
+        <option value="30">شهر (30 يوم)</option>
+        <option value="7">أسبوع (7 أيام)</option>
+        <option value="1">تجربة (24 ساعة)</option>
+        <option value="90">3 شهور (90 يوم)</option>
+      </select>
+    </div>
+  </div>
+  <div class="grid2">
+    <div><label>اسم العميل (اختياري)</label><input id="cname" placeholder="مثال: أحمد محمد"/></div>
+    <div><label>رقم الهاتف (اختياري)</label><input id="cphone" placeholder="مثال: 01012345678"/></div>
+  </div>
+  <button class="btn-main" id="go">توليد كود VIP جديد</button>
   <div class="out" id="out"></div>
+</div>
+
+<div class="card">
+  <h1>أكواد فك الحظر المدفوعة (3$)</h1>
+  <p style="font-size:12px;color:#94a3b8;margin-bottom:8px">لما شخص محظور يحولك رسوم فك الحظر، ولّدله كود فك حظر يكتبه في شاشة الحظر:</p>
+  <button class="btn-ok" id="go-unban">توليد كود فك حظر (UNBAN)</button>
+  <div class="out" id="out-unban"></div>
 </div>
 
 <div class="card">
@@ -100,7 +121,7 @@ select,input,button{width:100%;height:42px;border-radius:11px;border:1px solid r
     <h1 style="margin:0">إدارة المشتركين والأكواد</h1>
     <button id="btn-ref" style="width:auto;height:32px;padding:0 12px;font-size:12px">تحديث</button>
   </div>
-  <input id="q" placeholder="ابحث بالكود..." style="margin-bottom:10px"/>
+  <input id="q" placeholder="ابحث بالكود أو اسم العميل أو رقم الهاتف..." style="margin-bottom:10px"/>
   <div class="tabs">
     <button class="tab active" data-f="all">الكل</button>
     <button class="tab" data-f="active">مفعل</button>
@@ -135,10 +156,13 @@ async function loadList(){
 }
 
 function render(){
-  const q=document.getElementById("q").value.trim().toUpperCase();
+  const q=document.getElementById("q").value.trim().toLowerCase();
   const list=document.getElementById("list");
   const filtered=allItems.filter(it=>{
-    if(q && !it.code.includes(q)) return false;
+    if(q){
+      const hay=(it.code+" "+(it.customerName||"")+" "+(it.customerPhone||"")).toLowerCase();
+      if(!hay.includes(q)) return false;
+    }
     if(curFilter==="active") return it.status==="active";
     if(curFilter==="unused") return it.status==="unused";
     if(curFilter==="dead") return it.status==="expired"||it.status==="revoked";
@@ -148,49 +172,73 @@ function render(){
   list.innerHTML=filtered.map(it=>{
     const stTxt=it.status==="active"?"مفعل":it.status==="unused"?"لم يُستخدم":it.status==="revoked"?"ملغي":"منتهي";
     const stCls=it.status==="active"?"b-ok":it.status==="unused"?"b-wait":"b-dead";
+    const cust=(it.customerName||it.customerPhone) ? ('<div class="cust">العميل: '+(it.customerName||"-")+' • هاتف: '+(it.customerPhone||"-")+'</div>') : '';
     return '<div class="item">'+
       '<div class="row"><span class="code">'+it.code+'</span><div><span class="badge '+TCLS[it.tier]+'">'+TNAME[it.tier]+'</span> <span class="badge '+stCls+'">'+stTxt+'</span></div></div>'+
-      '<div class="meta">المتبقي: <b>'+fmtRem(it.remainingMs)+'</b>'+(it.deviceId?' • جهاز: '+it.deviceId.slice(0,12)+'...':' • غير مربوط بجهاز')+'</div>'+
+      '<div class="meta">'+cust+'المتبقي: <b>'+fmtRem(it.remainingMs)+'</b>'+(it.deviceId?' • جهاز: '+it.deviceId.slice(0,12)+'...':' • غير مربوط بجهاز')+'</div>'+
       '<div class="acts">'+
         '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',7)">+7 أيام</button>'+
         '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',-7)">-7 أيام</button>'+
-        '<button onclick="askDays(\\''+it.code+'\\')">تعديل المدة</button>'+
+        '<button onclick="askDays(\\''+it.code+'\\')">المدة</button>'+
+        '<button onclick="editCust(\\''+it.code+'\\')">العميل</button>'+
         '<button class="btn-warn" onclick="upd(\\''+it.code+'\\',\\'revoke\\',0)">إلغاء</button>'+
-        '<button class="btn-del" onclick="upd(\\''+it.code+'\\',\\'delete\\',0)">حذف نهائي</button>'+
+        '<button class="btn-del" onclick="upd(\\''+it.code+'\\',\\'delete\\',0)">حذف</button>'+
       '</div></div>';
   }).join("");
 }
 
-async function upd(code,action,days){
-  if(action==="revoke" && !confirm("هل تريد إلغاء الكود "+code+" فوراً؟")) return;
-  if(action==="delete" && !confirm("هل تريد حذف الكود "+code+" نهائياً من السجل؟")) return;
+async function upd(code,action,days,extra){
+  if(action==="revoke" && !confirm("إلغاء الكود "+code+" فوراً؟")) return;
+  if(action==="delete" && !confirm("حذف الكود "+code+" نهائياً؟")) return;
   await fetch(BASE+"/admin/update?key="+KEY,{
     method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({code,action,days})
+    body:JSON.stringify(Object.assign({code,action,days},extra||{}))
   });
   loadList();
 }
 
 function askDays(code){
-  const v=prompt("اكتب عدد الأيام المتبقية الجديدة (مثال: 15 أو 30):");
+  const v=prompt("عدد الأيام المتبقية الجديدة:");
   if(v===null) return;
   const n=Number(v);
   if(isNaN(n)||n<0) return alert("رقم غير صحيح");
   upd(code,"set_days",n);
 }
 
+function editCust(code){
+  const name=prompt("اسم العميل الجديد:");
+  if(name===null) return;
+  const phone=prompt("رقم هاتف العميل:");
+  if(phone===null) return;
+  upd(code,"set_customer",0,{customerName:name,customerPhone:phone});
+}
+
 document.getElementById("go").onclick=async()=>{
   const tier=document.getElementById("tier").value;
   const days=Number(document.getElementById("days").value);
+  const customerName=document.getElementById("cname").value.trim();
+  const customerPhone=document.getElementById("cphone").value.trim();
   const r=await fetch(BASE+"/admin/create?key="+KEY,{
-    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({tier,days})
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({tier,days,customerName,customerPhone})
   });
   const d=await r.json();
   const out=document.getElementById("out");
   out.style.display="block";
   out.textContent=d.code?d.code:"خطأ: "+(d.error||"فشل");
+  document.getElementById("cname").value="";
+  document.getElementById("cphone").value="";
   loadList();
 };
+
+document.getElementById("go-unban").onclick=async()=>{
+  const r=await fetch(BASE+"/admin/unban-code?key="+KEY,{method:"POST"});
+  const d=await r.json();
+  const out=document.getElementById("out-unban");
+  out.style.display="block";
+  out.textContent=d.code?d.code:"خطأ";
+};
+
 document.getElementById("btn-ref").onclick=loadList;
 document.getElementById("q").oninput=render;
 document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>{
@@ -205,7 +253,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (url.pathname === "/admin" || url.pathname === "/admin/create" || url.pathname === "/admin/list" || url.pathname === "/admin/update") {
+    if (url.pathname.startsWith("/admin")) {
       const key = url.searchParams.get("key");
       if (!key || key !== ADMIN_KEY) {
         return new Response("Forbidden", { status: 403 });
@@ -244,33 +292,73 @@ export class ChatMatchmaker {
     this.sockets = new Set();
   }
 
-  async hashIp(ip) {
-    const data = new TextEncoder().encode("sodfa_salt_" + ip);
+  async hashStr(prefix, val) {
+    const data = new TextEncoder().encode("sodfa_salt_" + prefix + "_" + val);
     const buf = await crypto.subtle.digest("SHA-256", data);
     return Array.from(new Uint8Array(buf)).slice(0, 12).map(b => b.toString(16).padStart(2, "0")).join("");
   }
 
-  async checkBan(ipHash) {
-    const rec = await this.ctx.storage.get("pen_" + ipHash);
-    if (!rec) return null;
-    if (rec.banUntil === -1) return { level: rec.level, until: -1 };
-    if (rec.banUntil > Date.now()) return { level: rec.level, until: rec.banUntil };
-    return null;
+  async getPenaltyRecord(ipHash, devHash, fpHash) {
+    const keys = ["pen_ip_" + ipHash];
+    if (devHash) keys.push("pen_dev_" + devHash);
+    if (fpHash) keys.push("pen_fp_" + fpHash);
+
+    let activeBan = null;
+    for (const k of keys) {
+      const rec = await this.ctx.storage.get(k);
+      if (!rec) continue;
+      const isBanned = rec.banUntil === -1 || rec.banUntil > Date.now();
+      if (isBanned) {
+        activeBan = rec;
+        break;
+      }
+    }
+    if (activeBan) {
+      for (const k of keys) {
+        await this.ctx.storage.put(k, activeBan);
+      }
+    }
+    return activeBan;
   }
 
-  async applyReport(targetIpHash, reporterIpHash) {
-    const rec = (await this.ctx.storage.get("pen_" + targetIpHash)) || { level: 0, banUntil: 0, reporters: [] };
-    if (!rec.reporters.includes(reporterIpHash)) {
-      rec.reporters.push(reporterIpHash);
-      if (rec.reporters.length >= 3) {
+  async applyStrike(target, reporterKey, reason, severe = false) {
+    const now = Date.now();
+    const keys = ["pen_ip_" + target.ipHash];
+    if (target.devHash) keys.push("pen_dev_" + target.devHash);
+    if (target.fpHash) keys.push("pen_fp_" + target.fpHash);
+
+    let rec = (await this.ctx.storage.get(keys[0])) || {
+      banId: "BAN-" + target.ipHash.slice(0, 6).toUpperCase(),
+      level: 0,
+      banUntil: 0,
+      reports: [],
+      reason: ""
+    };
+
+    rec.reports = (rec.reports || []).filter(r => now - r.ts < REPORT_WINDOW_MS);
+
+    if (severe || !rec.reports.some(r => r.by === reporterKey)) {
+      rec.reports.push({ by: reporterKey, ts: now, reason: reason || "مخالفة" });
+      const threshold = severe ? 2 : REPORTS_TO_BAN;
+      if (rec.reports.length >= threshold) {
         const dur = BAN_DURATIONS[Math.min(rec.level, BAN_DURATIONS.length - 1)];
         rec.level += 1;
-        rec.banUntil = dur === -1 ? -1 : Date.now() + dur;
-        rec.reporters = [];
+        rec.banUntil = dur === -1 ? -1 : now + dur;
+        rec.reason = reason || "بلاغات متعددة من المستخدمين";
+        rec.reports = [];
       }
-      await this.ctx.storage.put("pen_" + targetIpHash, rec);
+      for (const k of keys) await this.ctx.storage.put(k, rec);
     }
-    return rec.banUntil === -1 || rec.banUntil > Date.now() ? rec : null;
+    return (rec.banUntil === -1 || rec.banUntil > now) ? rec : null;
+  }
+
+  async clearBanFor(att) {
+    const keys = ["pen_ip_" + att.ipHash];
+    if (att.devHash) keys.push("pen_dev_" + att.devHash);
+    if (att.fpHash) keys.push("pen_fp_" + att.fpHash);
+    for (const k of keys) {
+      await this.ctx.storage.delete(k);
+    }
   }
 
   async applyGenderMismatch(targetIpHash, reporterIpHash) {
@@ -334,10 +422,10 @@ export class ChatMatchmaker {
     ref.count += 1;
 
     let grantedReward = "";
-    if (ref.count >= 3 && !ref.rewardCode) {
+    if (ref.count >= 5 && !ref.rewardCode) {
       const code = genCode("SODFA");
-      const expiresAt = Date.now() + 7 * 24 * 3600_000;
-      await this.ctx.storage.put("vip_" + code, { tier: "vip", expiresAt, deviceId: ref.ownerDev, createdAt: Date.now() });
+      const expiresAt = Date.now() + 24 * 3600_000;
+      await this.ctx.storage.put("vip_" + code, { tier: "vip", expiresAt, deviceId: ref.ownerDev, createdAt: Date.now(), customerName: "مكافأة السفير" });
       ref.rewardCode = code;
       grantedReward = code;
     }
@@ -345,7 +433,6 @@ export class ChatMatchmaker {
     await this.ctx.storage.put("claimed_" + cleanDev, cleanRef);
     return { ok: true, msg: "تم تسجيل الدعوة بنجاح! شكراً لك", ownerDev: ref.ownerDev, count: ref.count, rewardCode: grantedReward };
   }
-
   async fetch(request) {
     const url = new URL(request.url);
 
@@ -356,13 +443,23 @@ export class ChatMatchmaker {
         const days = Math.max(1, Math.min(365, Number(body.days) || 30));
         const code = genCode("SODFA");
         const expiresAt = Date.now() + days * 24 * 3600_000;
-        await this.ctx.storage.put("vip_" + code, { tier, expiresAt, deviceId: "", createdAt: Date.now(), revoked: false });
+        await this.ctx.storage.put("vip_" + code, {
+          tier, expiresAt, deviceId: "", createdAt: Date.now(), revoked: false,
+          customerName: String(body.customerName || "").slice(0, 60),
+          customerPhone: String(body.customerPhone || "").slice(0, 30)
+        });
         return new Response(JSON.stringify({ code, tier, days, expiresAt }), {
           headers: { "Content-Type": "application/json" }
         });
       } catch (e) {
         return new Response(JSON.stringify({ error: "bad_request" }), { status: 400 });
       }
+    }
+
+    if (url.pathname === "/admin/unban-code" && request.method === "POST") {
+      const code = genCode("UNBAN");
+      await this.ctx.storage.put("unban_" + code, { used: false, createdAt: Date.now() });
+      return new Response(JSON.stringify({ code }), { headers: { "Content-Type": "application/json" } });
     }
 
     if (url.pathname === "/admin/list") {
@@ -382,7 +479,11 @@ export class ChatMatchmaker {
           stats.totalActive++;
           if (stats[rec.tier] !== undefined) stats[rec.tier]++;
         }
-        items.push({ code, tier: rec.tier, expiresAt: rec.expiresAt, remainingMs: rem, status, deviceId: rec.deviceId || "", createdAt: rec.createdAt || 0 });
+        items.push({
+          code, tier: rec.tier, expiresAt: rec.expiresAt, remainingMs: rem, status,
+          deviceId: rec.deviceId || "", createdAt: rec.createdAt || 0,
+          customerName: rec.customerName || "", customerPhone: rec.customerPhone || ""
+        });
       }
       items.sort((a, b) => (b.createdAt || b.expiresAt) - (a.createdAt || a.expiresAt));
       return new Response(JSON.stringify({ stats, items }), { headers: { "Content-Type": "application/json" } });
@@ -400,16 +501,8 @@ export class ChatMatchmaker {
           await this.ctx.storage.delete(key);
           for (const s of this.sockets) {
             if (s.vipCode === cleanCode) {
-              s.tier = "free";
-              s.vipCode = "";
-              this.safeSend(s.ws, {
-                type: "vip_status",
-                active: false,
-                tier: "free",
-                expiresAt: 0,
-                code: "",
-                error: "تم حذف هذا الاشتراك من الإدارة"
-              });
+              s.tier = "free"; s.vipCode = "";
+              this.safeSend(s.ws, { type: "vip_status", active: false, tier: "free", expiresAt: 0, code: "", error: "تم حذف هذا الاشتراك من الإدارة" });
             }
           }
           return new Response(JSON.stringify({ ok: true, deleted: true }), { headers: { "Content-Type": "application/json" } });
@@ -417,8 +510,7 @@ export class ChatMatchmaker {
 
         const now = Date.now();
         if (body.action === "revoke") {
-          rec.revoked = true;
-          rec.expiresAt = 0;
+          rec.revoked = true; rec.expiresAt = 0;
         } else if (body.action === "add_days") {
           rec.revoked = false;
           const base = Math.max(now, rec.expiresAt || now);
@@ -426,8 +518,9 @@ export class ChatMatchmaker {
         } else if (body.action === "set_days") {
           rec.revoked = false;
           rec.expiresAt = now + Math.max(0, Number(body.days) || 0) * 86400_000;
-        } else if (body.action === "set_tier" && ["vip", "plus", "premium"].includes(body.tier)) {
-          rec.tier = body.tier;
+        } else if (body.action === "set_customer") {
+          rec.customerName = String(body.customerName || "").slice(0, 60);
+          rec.customerPhone = String(body.customerPhone || "").slice(0, 30);
         }
         await this.ctx.storage.put(key, rec);
 
@@ -436,12 +529,8 @@ export class ChatMatchmaker {
           if (s.vipCode === cleanCode) {
             s.tier = active ? rec.tier : "free";
             this.safeSend(s.ws, {
-              type: "vip_status",
-              active,
-              tier: s.tier,
-              expiresAt: rec.expiresAt,
-              code: active ? cleanCode : "",
-              error: active ? "" : "تم تحديث أو إلغاء اشتراكك من الإدارة"
+              type: "vip_status", active, tier: s.tier, expiresAt: rec.expiresAt,
+              code: active ? cleanCode : "", error: active ? "" : "تم تحديث أو إلغاء اشتراكك من الإدارة"
             });
           }
         }
@@ -454,54 +543,69 @@ export class ChatMatchmaker {
     const ip = request.headers.get("CF-Connecting-IP") || "0.0.0.0";
     const country = (request.cf && request.cf.country) ? request.cf.country : "EG";
     const region = ARAB_COUNTRIES.has(country) ? "arab" : "intl";
-    const ipHash = await this.hashIp(ip);
+    const rawDid = (url.searchParams.get("did") || "").slice(0, 64);
+    const rawFp = (url.searchParams.get("fp") || "").slice(0, 128);
 
-    const ban = await this.checkBan(ipHash);
+    const ipHash = await this.hashStr("ip", ip);
+    const devHash = rawDid ? await this.hashStr("dev", rawDid) : "";
+    const fpHash = rawFp ? await this.hashStr("fp", rawFp) : "";
+
+    let ban = await this.getPenaltyRecord(ipHash, devHash, fpHash);
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
 
     const att = {
-      ws: server,
-      ipHash,
-      country,
-      region,
-      tier: "free",
-      vipCode: "",
-      deviceId: "",
-      myGender: "any",
-      hobbies: [],
-      filterCountry: "any",
-      filterGender: "any",
-      waitingSince: 0,
-      genderFlagged: await this.isGenderFlagged(ipHash),
-      msgTimes: []
+      ws: server, ipHash, devHash, fpHash, country, region,
+      tier: "free", vipCode: "", deviceId: rawDid,
+      myGender: "any", hobbies: [], filterCountry: "any", filterGender: "any",
+      waitingSince: 0, pairStartedAt: 0, pairMsgs: 0,
+      genderFlagged: await this.isGenderFlagged(ipHash), msgTimes: []
     };
     this.sockets.add(att);
 
     if (ban) {
-      server.send(JSON.stringify({ type: "banned", until: ban.until, level: ban.level }));
+      server.send(JSON.stringify({ type: "banned", until: ban.banUntil, level: ban.level, banId: ban.banId, reason: ban.reason || "مخالفة معايير المجتمع" }));
     } else {
       this.broadcastOnline();
     }
 
     server.addEventListener("message", async (ev) => {
-      if (ban) return;
       let data;
       try { data = JSON.parse(ev.data); } catch { return; }
 
+      if (data.type === "unban_with_code") {
+        const uCode = String(data.code || "").trim().toUpperCase();
+        const uRec = await this.ctx.storage.get("unban_" + uCode);
+        if (!uRec || uRec.used) {
+          server.send(JSON.stringify({ type: "unban_result", ok: false, msg: "كود فك الحظر غير صحيح أو مستخدم من قبل" }));
+          return;
+        }
+        uRec.used = true;
+        await this.ctx.storage.put("unban_" + uCode, uRec);
+        await this.clearBanFor(att);
+        ban = null;
+        server.send(JSON.stringify({ type: "unban_result", ok: true, msg: "تم فك الحظر بنجاح! يرجى الالتزام بقواعد التطبيق" }));
+        this.broadcastOnline();
+        return;
+      }
+
+      if (ban) {
+        server.send(JSON.stringify({ type: "banned", until: ban.banUntil, level: ban.level, banId: ban.banId, reason: ban.reason || "مخالفة معايير المجتمع" }));
+        return;
+      }
+
       if (data.type === "auth_vip" || data.type === "activate_vip") {
-        if (data.deviceId) att.deviceId = String(data.deviceId).slice(0, 64);
+        if (data.deviceId) {
+          att.deviceId = String(data.deviceId).slice(0, 64);
+          att.devHash = await this.hashStr("dev", att.deviceId);
+        }
         const res = await this.verifyVip(data.code, att.deviceId);
         att.tier = res.active ? res.tier : "free";
         att.vipCode = res.active ? res.code : "";
         server.send(JSON.stringify({
-          type: "vip_status",
-          active: res.active,
-          tier: att.tier,
-          expiresAt: res.expiresAt,
-          code: res.code || "",
-          error: data.type === "activate_vip" ? (res.error || "") : ""
+          type: "vip_status", active: res.active, tier: att.tier, expiresAt: res.expiresAt,
+          code: res.code || "", error: data.type === "activate_vip" ? (res.error || "") : ""
         }));
         return;
       }
@@ -520,9 +624,8 @@ export class ChatMatchmaker {
         if (res.ok && res.rewardCode) {
           for (const s of this.sockets) {
             if (s.deviceId === res.ownerDev) {
-              s.tier = "vip";
-              s.vipCode = res.rewardCode;
-              this.safeSend(s.ws, { type: "vip_status", active: true, tier: "vip", expiresAt: Date.now() + 7 * 24 * 3600_000, code: res.rewardCode, rewardUnlocked: true });
+              s.tier = "vip"; s.vipCode = res.rewardCode;
+              this.safeSend(s.ws, { type: "vip_status", active: true, tier: "vip", expiresAt: Date.now() + 24 * 3600_000, code: res.rewardCode, rewardUnlocked: true });
             }
           }
         }
@@ -552,10 +655,13 @@ export class ChatMatchmaker {
             await this.applyGenderMismatch(peer.ipHash, att.ipHash);
             peer.genderFlagged = await this.isGenderFlagged(peer.ipHash);
           } else {
-            const banned = await this.applyReport(peer.ipHash, att.ipHash);
-            if (banned) {
-              this.safeSend(peer.ws, { type: "banned", until: banned.banUntil, level: banned.level });
-              peer.ws.close(1008, "Banned");
+            const interacted = (Date.now() - (peer.pairStartedAt || 0) >= 5000) || (peer.pairMsgs > 0) || (att.pairMsgs > 0);
+            if (interacted) {
+              const banned = await this.applyStrike(peer, att.ipHash, String(data.reason || "بلاغ من مستخدم").slice(0, 50), false);
+              if (banned) {
+                this.safeSend(peer.ws, { type: "banned", until: banned.banUntil, level: banned.level, banId: banned.banId, reason: banned.reason });
+                peer.ws.close(1008, "Banned");
+              }
             }
           }
         }
@@ -584,13 +690,18 @@ export class ChatMatchmaker {
         if (!clean) return;
         if (LINK_RE.test(clean)) {
           this.safeSend(att.ws, { type: "sys_warn", text: "غير مسموح بإرسال الروابط للحماية." });
+          const b = await this.applyStrike(att, "sys_link", "إرسال روابط مخالفة", true);
+          if (b) { server.send(JSON.stringify({ type: "banned", until: b.banUntil, level: b.level, banId: b.banId, reason: b.reason })); server.close(1008, "Banned"); }
           return;
         }
         const lower = clean.toLowerCase();
         if (BAD_WORDS.some(w => lower.includes(w))) {
           this.safeSend(att.ws, { type: "sys_warn", text: "يرجى الالتزام بالاحترام العام." });
+          const b = await this.applyStrike(att, "sys_profanity", "ألفاظ مسيئة", true);
+          if (b) { server.send(JSON.stringify({ type: "banned", until: b.banUntil, level: b.level, banId: b.banId, reason: b.reason })); server.close(1008, "Banned"); }
           return;
         }
+        att.pairMsgs += 1;
         this.safeSend(peer.ws, { type: "chat", text: clean });
       }
     });
@@ -638,27 +749,22 @@ export class ChatMatchmaker {
   }
 
   pairUsers(me, peer, res) {
+    const now = Date.now();
+    me.pairStartedAt = now; peer.pairStartedAt = now;
+    me.pairMsgs = 0; peer.pairMsgs = 0;
     this.pairs.set(me, peer);
     this.pairs.set(peer, me);
     if (me.ipHash !== peer.ipHash) {
       const pairKey = [me.ipHash, peer.ipHash].sort().join(":");
-      this.cooldowns.set(pairKey, Date.now() + COOLDOWN_MS);
+      this.cooldowns.set(pairKey, now + COOLDOWN_MS);
     }
     this.safeSend(me.ws, {
-      type: "matched",
-      country: peer.country,
-      role: "caller",
-      partnerTier: peer.tier,
-      commonHobbies: res.common,
-      fallbackMatch: Boolean(res.aFallback)
+      type: "matched", country: peer.country, role: "caller",
+      partnerTier: peer.tier, commonHobbies: res.common, fallbackMatch: Boolean(res.aFallback)
     });
     this.safeSend(peer.ws, {
-      type: "matched",
-      country: me.country,
-      role: "callee",
-      partnerTier: me.tier,
-      commonHobbies: res.common,
-      fallbackMatch: Boolean(res.bFallback)
+      type: "matched", country: me.country, role: "callee",
+      partnerTier: me.tier, commonHobbies: res.common, fallbackMatch: Boolean(res.bFallback)
     });
   }
 
