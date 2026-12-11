@@ -63,8 +63,9 @@ select,input,button{width:100%;height:42px;border-radius:11px;border:1px solid r
 .b-ok{background:rgba(16,185,129,.2);color:#34d399}.b-wait{background:rgba(148,163,184,.2);color:#cbd5e1}.b-dead{background:rgba(239,68,68,.2);color:#f87171}
 .meta{font-size:11.5px;color:#94a3b8;margin:6px 0 8px;line-height:1.5}
 .acts{display:flex;gap:6px;flex-wrap:wrap}
-.acts button{width:auto;flex:1;min-width:68px;height:32px;font-size:11.5px;font-weight:700;cursor:pointer;padding:0 8px}
-.btn-del{background:rgba(239,68,68,.2);border-color:rgba(239,68,68,.4);color:#f87171}
+.acts button{width:auto;flex:1;min-width:62px;height:32px;font-size:11.5px;font-weight:700;cursor:pointer;padding:0 8px}
+.btn-warn{background:rgba(245,158,11,.18);border-color:rgba(245,158,11,.4);color:#fbbf24}
+.btn-del{background:rgba(239,68,68,.22);border-color:rgba(239,68,68,.45);color:#f87171}
 </style></head><body>
 <div class="card">
   <h1>إحصائيات الاشتراكات</h1>
@@ -154,13 +155,15 @@ function render(){
         '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',7)">+7 أيام</button>'+
         '<button onclick="upd(\\''+it.code+'\\',\\'add_days\\',-7)">-7 أيام</button>'+
         '<button onclick="askDays(\\''+it.code+'\\')">تعديل المدة</button>'+
-        '<button class="btn-del" onclick="upd(\\''+it.code+'\\',\\'revoke\\',0)">إلغاء فوري</button>'+
+        '<button class="btn-warn" onclick="upd(\\''+it.code+'\\',\\'revoke\\',0)">إلغاء</button>'+
+        '<button class="btn-del" onclick="upd(\\''+it.code+'\\',\\'delete\\',0)">حذف نهائي</button>'+
       '</div></div>';
   }).join("");
 }
 
 async function upd(code,action,days){
   if(action==="revoke" && !confirm("هل تريد إلغاء الكود "+code+" فوراً؟")) return;
+  if(action==="delete" && !confirm("هل تريد حذف الكود "+code+" نهائياً من السجل؟")) return;
   await fetch(BASE+"/admin/update?key="+KEY,{
     method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({code,action,days})
@@ -389,8 +392,29 @@ export class ChatMatchmaker {
       try {
         const body = await request.json();
         const cleanCode = String(body.code || "").trim().toUpperCase();
-        const rec = await this.ctx.storage.get("vip_" + cleanCode);
+        const key = "vip_" + cleanCode;
+        const rec = await this.ctx.storage.get(key);
         if (!rec) return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+
+        if (body.action === "delete") {
+          await this.ctx.storage.delete(key);
+          for (const s of this.sockets) {
+            if (s.vipCode === cleanCode) {
+              s.tier = "free";
+              s.vipCode = "";
+              this.safeSend(s.ws, {
+                type: "vip_status",
+                active: false,
+                tier: "free",
+                expiresAt: 0,
+                code: "",
+                error: "تم حذف هذا الاشتراك من الإدارة"
+              });
+            }
+          }
+          return new Response(JSON.stringify({ ok: true, deleted: true }), { headers: { "Content-Type": "application/json" } });
+        }
+
         const now = Date.now();
         if (body.action === "revoke") {
           rec.revoked = true;
@@ -405,7 +429,7 @@ export class ChatMatchmaker {
         } else if (body.action === "set_tier" && ["vip", "plus", "premium"].includes(body.tier)) {
           rec.tier = body.tier;
         }
-        await this.ctx.storage.put("vip_" + cleanCode, rec);
+        await this.ctx.storage.put(key, rec);
 
         const active = !rec.revoked && rec.expiresAt > now;
         for (const s of this.sockets) {
@@ -517,7 +541,7 @@ export class ChatMatchmaker {
 
       if (data.type === "stop") {
         this.removeWaiting(att);
-        this.leaveCurrentPair(att, false);
+        this.leaveCurrentPair(att, true);
         return;
       }
 
